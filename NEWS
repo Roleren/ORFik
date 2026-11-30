@@ -1,3 +1,30 @@
+ORFik 1.29.19
+=============
+
+P-shift: mis-shift check and per read length correction in the first pass
+-------------------------------------------------------------------------
+
+    o detectRibosomeShifts(check.shifts = TRUE, plausible.offsets =
+      shift_plausible_offsets()) checks every detected offset per read length
+      against the unshifted 5' ends: CDS frame (whole CDS bodies), start codon
+      (TIS) and stop codon (TTS) peaks. A length is flagged when its offset is
+      outside the plausible range (eukaryotes -15..-9, prokaryotes -22..-6),
+      puts the P-sites out of the dominant CDS frame, is contradicted by
+      agreeing TIS and TTS peaks, or has no supporting evidence. Flagged
+      lengths get a new offset under the frame constraint (the CDS frame of a
+      periodic length fixes the offset modulo 3): the in-class TIS peak, the
+      TTS peak, the sibling (study) consensus, or the in-class offset closest
+      to the typical one; a correction never lowers frame 0. Unflagged lengths
+      keep the detected offset. Decisions are in attribute "shift_check".
+      check.shifts = FALSE gives the previous detection.
+    o shiftFootprintsByExperiment(check.shifts = TRUE, mito = check.shifts):
+      lengths of a library without own evidence fall back to the sibling
+      consensus of the study (only those libraries are shifted again);
+      libraries whose fraction marks mitoribosome profiling (first "_" token
+      mito/mitochondrial/...) get offsets from mitochondrial CDS frames
+      (11..13 nt). All decisions are written to pshifted/shift_check.csv.
+      Libraries given in shift.list are used as given.
+
 ORFik 1.29.18
 =============
 

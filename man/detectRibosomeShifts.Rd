@@ -24,7 +24,9 @@ detectRibosomeShifts(
   heatmap = FALSE,
   must.be.periodic = TRUE,
   strict.fft = TRUE,
-  verbose = FALSE
+  verbose = FALSE,
+  check.shifts = TRUE,
+  plausible.offsets = shift_plausible_offsets()
 )
 }
 \arguments{
@@ -107,6 +109,17 @@ counts over each ORF.}
 \item{verbose}{logical, default FALSE.
 Report details of analysis/periodogram. Good if you are not sure
 if the analysis was correct.}
+
+\item{check.shifts}{logical, default TRUE. Check every detected offset per read length
+against the CDS frame of the 5' ends, the start codon (TIS) and stop codon (TTS) 5' end
+peaks, and correct mis-shifted lengths (see \code{\link{shift_check}}): only lengths that are
+flagged (implausible offset, wrong frame, TIS and TTS peaks agreeing on another offset,
+or no supporting evidence) change; all other lengths keep the detected offset.
+The decisions are attached as attribute "shift_check". Set FALSE for the
+unchecked detection (as ORFik <= 1.29.18).}
+
+\item{plausible.offsets}{integer(2), default \code{shift_plausible_offsets()}, the range of
+offsets accepted by the check (see \code{\link{shift_plausible_offsets}}).}
 }
 \value{
 a data.table with lengths of footprints and their predicted
@@ -182,6 +195,7 @@ Other pshifting:
 \code{\link{shiftFootprints}()},
 \code{\link{shiftFootprintsByExperiment}()},
 \code{\link{shiftPlots}()},
+\code{\link{shift_plausible_offsets}()},
 \code{\link{shifts_load}()},
 \code{\link{shifts_save}()}
 }

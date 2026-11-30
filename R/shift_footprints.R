@@ -144,6 +144,15 @@ shiftFootprints <- function(footprints, shifts, sort = TRUE) {
 #' for you more coverage depth (more read lengths)
 #' is more important than only keeping the high quality periodic read lengths.
 #' @inheritParams isPeriodic
+#' @param check.shifts logical, default TRUE. Check every detected offset per read length
+#' against the CDS frame of the 5' ends, the start codon (TIS) and stop codon (TTS) 5' end
+#' peaks, and correct mis-shifted lengths (see \code{\link{shift_check}}): only lengths that are
+#' flagged (implausible offset, wrong frame, TIS and TTS peaks agreeing on another offset,
+#' or no supporting evidence) change; all other lengths keep the detected offset.
+#' The decisions are attached as attribute "shift_check". Set FALSE for the
+#' unchecked detection (as ORFik <= 1.29.18).
+#' @param plausible.offsets integer(2), default \code{shift_plausible_offsets()}, the range of
+#' offsets accepted by the check (see \code{\link{shift_plausible_offsets}}).
 #' @return a data.table with lengths of footprints and their predicted
 #' coresponding offsets
 #' @family pshifting
@@ -193,7 +202,8 @@ detectRibosomeShifts <- function(footprints, txdb, start = TRUE, stop = FALSE,
   minThreeUTR = if (stop) {30} else NULL,
   txNames = filterTranscripts(txdb, minFiveUTR, minCDS, minThreeUTR),
   firstN = 150L, tx = NULL, min_reads = 1000, min_reads_TIS = 50, accepted.lengths = 26:34,
-  heatmap = FALSE, must.be.periodic = TRUE, strict.fft = TRUE, verbose = FALSE) {
+  heatmap = FALSE, must.be.periodic = TRUE, strict.fft = TRUE, verbose = FALSE,
+  check.shifts = TRUE, plausible.offsets = shift_plausible_offsets()) {
 
   txdb <- loadTxdb(txdb)
   cds <- loadRegion(txdb, part = "cds", names.keep = txNames)
@@ -231,12 +241,16 @@ detectRibosomeShifts <- function(footprints, txdb, start = TRUE, stop = FALSE,
   }
   top_tx <- percentage_to_ratio(top_tx, cds)
   if (must.be.periodic) {
-    periodicity <- windowPerReadLength(cds, tx, footprints,
-                                       pShifted = FALSE, upstream = 0,
-                                       downstream = firstN - 1,
-                                       zeroPosition = 0, scoring = "transcriptNormalized",
-                                       acceptedLengths = tab$size,
-                                       drop.zero.dt = TRUE, append.zeroes = TRUE)
+    windows <- startRegion(cds, tx, TRUE, upstream = 0, downstream = firstN - 1)
+    periodicity <- if (all(widthPerGroup(windows, FALSE) == firstN)) {
+      # same table as windowPerReadLength() below, one mapping pass instead of one coverage pass per length
+      shift_window_tn(windows, footprints, tab$size, firstN)
+    } else windowPerReadLength(cds, tx, footprints,
+                               pShifted = FALSE, upstream = 0,
+                               downstream = firstN - 1,
+                               zeroPosition = 0, scoring = "transcriptNormalized",
+                               acceptedLengths = tab$size,
+                               drop.zero.dt = TRUE, append.zeroes = TRUE)
     periodicity <- periodicity[, .(score = isPeriodic(score, unique(fraction), verbose, strict.fft)),
                                by = fraction]
     validLengths <- periodicity[score == TRUE,]$fraction
@@ -260,6 +274,7 @@ detectRibosomeShifts <- function(footprints, txdb, start = TRUE, stop = FALSE,
     rw <- rw[sum.count >= quantile(sum.count, top_tx), ]
     rw <- coverageScorings(rw, scoring = "sum")
     rw[, frac.score := sum(score), by = fraction]
+    tis_dt <- rw
 
     if (verbose) {
       message("-------------------")
@@ -299,7 +314,10 @@ detectRibosomeShifts <- function(footprints, txdb, start = TRUE, stop = FALSE,
                                      by = fraction]$V1
   }
   if (nrow(offset) == 0) message("No offsets found, run with verbose = TRUE, to see why.")
-
+  if (check.shifts && start && nrow(offset) > 0) {
+    offset <- shift_check_library(offset, tis_dt, tab, footprints, cds, tx,
+                                  plausible.offsets, verbose)
+  }
   return(offset)
 }
 
@@ -343,6 +361,14 @@ detectRibosomeShifts <- function(footprints, txdb, start = TRUE, stop = FALSE,
 #' be the file.paths of the Ribo-seq libraries. Use this to edit the shifts, if
 #' you suspect some of them are wrong in an experiment.\cr Can be a subset of libraries,
 #' i.e. all other libraries will use auto-detect.
+#' @param plausible.offsets integer(2), default
+#' \code{shift_plausible_offsets(organism(df))} (wider for bacteria / archaea).
+#' @param mito logical, default \code{check.shifts}. Libraries whose fraction
+#' (first "_" token) marks mitoribosome profiling ("mito", "mitochondrial", ...) get offsets from
+#' the frame of 5' ends on mitochondrial CDSs (11..13 nt) instead of the nuclear start codon profile.
+#' With check.shifts or mito, detection and shifting run as two passes: lengths of a library
+#' without own evidence fall back to the sibling (study) consensus for that length, and all
+#' decisions are written to out.dir/shift_check.csv.
 #' @return NULL (Objects are saved to out.dir/pshited/"name_pshifted.ofst",
 #' wig, bedo or .bedo)
 #' @importFrom rtracklayer export.bed
@@ -380,7 +406,9 @@ shiftFootprintsByExperiment <- function(df,
                                         shift.list = NULL,
                                         log = TRUE, heatmap = FALSE,
                                         must.be.periodic = TRUE, strict.fft = TRUE,
-                                        verbose = FALSE) {
+                                        verbose = FALSE, check.shifts = TRUE,
+                                        plausible.offsets = shift_plausible_offsets(organism(df)),
+                                        mito = check.shifts) {
   path <- out.dir
   dir.create(path, showWarnings = FALSE, recursive = TRUE)
   if (!dir.exists(path)) stop(paste("out.dir", out.dir, "does not exist!"))
@@ -406,45 +434,53 @@ shiftFootprintsByExperiment <- function(df,
   }
 
 
-  shifts <- bplapply(rfpFiles,
-           FUN = function(file, path, df, start, stop,
-                          top_tx, minFiveUTR, minCDS, minThreeUTR,
-                          firstN, min_reads, min_reads_TIS,
-                          accepted.lengths, output_format,
-                          heatmap, tx, shift.list,
-                          must.be.periodic, txNames, strict.fft,
-                          verbose = verbose
-                          ) {
-    message(file)
-    rfp <- fimport(file)
-    shifts <- shift.list[file][[1]]
-    no_predefined_shifts <- is.null(shifts)
-    if (no_predefined_shifts) { # Without Pre defined shifts
-      shifts <- detectRibosomeShifts(rfp, txdb = loadTxdb(df), start = start,
-                                     stop = stop, top_tx = top_tx,
-                                     minFiveUTR = minFiveUTR,
-                                     minCDS = minCDS, minThreeUTR = minThreeUTR,
-                                     txNames = txNames, firstN = firstN,
-                                     min_reads = min_reads, min_reads_TIS = min_reads_TIS,
-                                     accepted.lengths = accepted.lengths,
-                                     heatmap = heatmap, tx = tx,
-                                     must.be.periodic = must.be.periodic,
-                                     strict.fft = strict.fft, verbose = verbose)
-    }
+  if (check.shifts || mito) {
+    shifts <- shift_experiment_checked(df, rfpFiles, path, start, stop, top_tx, minFiveUTR, minCDS,
+                                       minThreeUTR, firstN, min_reads, min_reads_TIS, accepted.lengths,
+                                       output_format, heatmap, tx, shift.list, must.be.periodic, txNames,
+                                       strict.fft, verbose, check.shifts, plausible.offsets, mito,
+                                       log, BPPARAM)
+  } else {
+    shifts <- bplapply(rfpFiles,
+             FUN = function(file, path, df, start, stop,
+                            top_tx, minFiveUTR, minCDS, minThreeUTR,
+                            firstN, min_reads, min_reads_TIS,
+                            accepted.lengths, output_format,
+                            heatmap, tx, shift.list,
+                            must.be.periodic, txNames, strict.fft,
+                            verbose = verbose
+                            ) {
+      message(file)
+      rfp <- fimport(file)
+      shifts <- shift.list[file][[1]]
+      no_predefined_shifts <- is.null(shifts)
+      if (no_predefined_shifts) { # Without Pre defined shifts
+        shifts <- detectRibosomeShifts(rfp, txdb = loadTxdb(df), start = start,
+                                       stop = stop, top_tx = top_tx,
+                                       minFiveUTR = minFiveUTR,
+                                       minCDS = minCDS, minThreeUTR = minThreeUTR,
+                                       txNames = txNames, firstN = firstN,
+                                       min_reads = min_reads, min_reads_TIS = min_reads_TIS,
+                                       accepted.lengths = accepted.lengths,
+                                       heatmap = heatmap, tx = tx,
+                                       must.be.periodic = must.be.periodic,
+                                       strict.fft = strict.fft, verbose = verbose,
+                                       check.shifts = FALSE)
+      }
 
-    shifted <- shiftFootprints(rfp, shifts)
-    name <- paste0(path, remove.file_ext(file, basename = TRUE))
-    pshifts_export(shifted, name, df, output_format)
-    return(shifts)
-  }, path = path, df = df, start = start, stop = stop,
-     top_tx = top_tx, minFiveUTR = minFiveUTR,
-     minCDS = minCDS, minThreeUTR = minThreeUTR,
-     firstN = firstN, min_reads = min_reads, min_reads_TIS = min_reads_TIS,
-     accepted.lengths = accepted.lengths, output_format = output_format,
-     heatmap = heatmap, must.be.periodic = must.be.periodic,
-     strict.fft = strict.fft, verbose = verbose, tx = tx,
-     shift.list = shift.list, txNames = txNames, BPPARAM = BPPARAM)
-
+      shifted <- shiftFootprints(rfp, shifts)
+      name <- paste0(path, remove.file_ext(file, basename = TRUE))
+      pshifts_export(shifted, name, df, output_format)
+      return(shifts)
+    }, path = path, df = df, start = start, stop = stop,
+       top_tx = top_tx, minFiveUTR = minFiveUTR,
+       minCDS = minCDS, minThreeUTR = minThreeUTR,
+       firstN = firstN, min_reads = min_reads, min_reads_TIS = min_reads_TIS,
+       accepted.lengths = accepted.lengths, output_format = output_format,
+       heatmap = heatmap, must.be.periodic = must.be.periodic,
+       strict.fft = strict.fft, verbose = verbose, tx = tx,
+       shift.list = shift.list, txNames = txNames, BPPARAM = BPPARAM)
+  }
   if (log) {
     fileConn<-file(paste0(path, "/pshifting_arguments.txt"), "w")
     cat(paste("From ORFik version:", packageVersion("ORFik"), "\n"),
