@@ -201,3 +201,42 @@ test_that("countOverlaps(GRangesList > 5000, covRle) fast path is identical to c
   cov3 <- cov; cov3@forward[[2]] <- cov3@forward[[2]] * 0.5
   expect_identical(countOverlaps(grl, cov3), coverageByTranscriptSum(cov3, grl))
 })
+
+test_that("coveragePerTiling point-read fast path gives the genome-coverage table", {
+  set.seed(7)
+  chrs <- paste0("chr", 1:5)
+  n_r <- 5e4
+  reads <- GRanges(sample(chrs, n_r, TRUE), IRanges(sample(9900L, n_r, TRUE), width = 1),
+                   strand = sample(c("+", "-"), n_r, TRUE))
+  seqlengths(reads) <- setNames(rep(10000L, 5), chrs)[seqlevels(reads)]
+  reads$score <- sample(1:4, n_r, TRUE)
+  # multi-exon windows of equal total width (60), both strands, sorted per group
+  mk <- function(chr, st, s) {
+    if (st == "+") GRanges(chr, IRanges(c(s, s + 50), width = c(20, 40)), st)
+    else GRanges(chr, IRanges(c(s + 50, s), width = c(40, 20)), st)
+  }
+  grl <- GRangesList(lapply(seq_len(300), function(i) mk(sample(chrs, 1), sample(c("+", "-"), 1), sample(9000L, 1))))
+  names(grl) <- paste0("w", seq_along(grl))
+  old_path <- function(r, w = "score", ...) {
+    cov <- coverageByTranscriptW(r, grl, weight = w, seqinfo.x.is.correct = FALSE); names(cov) <- NULL
+    coverage_to_dt(cov, keep.names = FALSE, weight = w, ...)
+  }
+  expect_false(is.null(coverage_points_per_tiling(grl, reads, "score")))
+  expect_identical(coveragePerTiling(grl, reads, is.sorted = TRUE, keep.names = FALSE, as.data.table = TRUE),
+                   old_path(reads))
+  expect_identical(coveragePerTiling(grl, reads, is.sorted = TRUE, keep.names = FALSE, as.data.table = TRUE,
+                                     drop.zero.dt = TRUE), old_path(reads, drop.zero.dt = TRUE))
+  reads$score <- as.numeric(reads$score)   # double weights give a double table
+  expect_identical(coveragePerTiling(grl, reads, is.sorted = TRUE, keep.names = FALSE, as.data.table = TRUE),
+                   old_path(reads))
+  expect_identical(coveragePerTiling(grl, reads, is.sorted = TRUE, keep.names = FALSE, as.data.table = TRUE, weight = 1L),
+                   old_path(reads, w = 1L))
+  # unknown seqlengths (inferred by the genome path) give the same table
+  r_na <- reads; seqlengths(r_na) <- NA
+  expect_false(is.null(coverage_points_per_tiling(grl, r_na, "score")))
+  expect_identical(coveragePerTiling(grl, r_na, is.sorted = TRUE, keep.names = FALSE, as.data.table = TRUE),
+                   old_path(r_na))
+  # not applicable: wider reads, "*" reads
+  expect_null(coverage_points_per_tiling(grl, suppressWarnings(resize(reads, 2)), "score"))
+  r2 <- reads; strand(r2)[1] <- "*"; expect_null(coverage_points_per_tiling(grl, r2, "score"))
+})

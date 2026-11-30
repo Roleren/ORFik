@@ -540,7 +540,11 @@ coveragePerTiling <- function(grl, reads, is.sorted = FALSE,
     coverage <- coverageByTranscriptC(reads, grl)
   } else {
     score.defined <- is.numeric(weight) | (weight[1] %in% colnames(mcols(reads)))
-    if (score.defined) {
+    # Point reads (5' ends, P-sites) into a table: map them straight to window positions instead of building
+    # genome coverage per call; same table, NULL when the fast path does not apply (speed_20261130).
+    coverage <- if (score.defined && as.data.table) coverage_points_per_tiling(grl, reads, weight)
+    if (!is.null(coverage)) {
+    } else if (score.defined) {
       seqinfo.is.correct <- identical(seqlengths(reads), seqlengths(grl)) & !anyNA(seqlengths(grl))
       coverage <- coverageByTranscriptW(reads, grl, weight = weight,
                                         seqinfo.x.is.correct = seqinfo.is.correct)
@@ -557,6 +561,50 @@ coveragePerTiling <- function(grl, reads, is.sorted = FALSE,
   if (!is.null(fraction)) metadata(coverage) <- list(fraction = fraction)
 
   return(coverage)
+}
+
+#' Coverage of 1 nt reads per tiled window, without genome coverage
+#'
+#' Same values, types and names as \code{coverageByTranscriptW(reads, grl, weight)} for what
+#' \code{coverage_to_dt()} reads (the run encoding of the returned CompressedRleList can merge runs
+#' across exon borders): each read is mapped to its window position directly
+#' (findOverlaps on the exons, strand aware, minus strand counted from the exon end) and the weights
+#' are summed with \code{coverage()} on the concatenated window axis. Returns NULL (caller uses the
+#' genome coverage path) unless: reads is a stranded GRanges of width 1 on "+"/"-", every exon is on
+#' "+"/"-" and starts at >= 1 and ends inside the seqlength when it is known, and integer weights cannot overflow.
+#' @param grl GRangesList, sorted per group
+#' @param reads GRanges
+#' @param weight column name of mcols(reads) or numeric (length 1 or length(reads))
+#' @return CompressedRleList or NULL
+#' @noRd
+coverage_points_per_tiling <- function(grl, reads, weight) {
+  if (!is(reads, "GRanges") || !is(grl, "GRangesList") || length(grl) == 0) return(NULL)
+  if (identical(attr(reads, "rna_strand"), "unstranded")) return(NULL)
+  if (length(reads) == 0 || any(width(reads) != 1L) || !all(as.integer(strand(reads)) %in% 1:2)) return(NULL)
+  w <- if (is.character(weight)) mcols(reads)[[weight[1]]] else weight
+  if (!(is.integer(w) || is.double(w)) || !(length(w) %in% c(1L, length(reads))) || anyNA(w)) return(NULL)
+  ex <- unlist(grl, use.names = FALSE)
+  ex_strand <- as.integer(strand(ex))
+  if (!all(ex_strand %in% 1:2)) return(NULL)
+  # unknown seqlengths are inferred by the genome path from the reads and windows, so only known ones can clip
+  sl <- seqlengths(reads)[as.character(seqnames(ex))]
+  if (any(start(ex) < 1L) || any(end(ex) > sl, na.rm = TRUE)) return(NULL)
+  if (is.integer(w) && sum(as.numeric(w)) * (if (length(w) == 1L) length(reads) else 1) > .Machine$integer.max)
+    return(NULL)
+  ex_w <- width(ex)
+  total <- sum(as.numeric(ex_w))
+  if (total > .Machine$integer.max) return(NULL)
+  ex_off <- cumsum(ex_w) - ex_w
+  hits <- findOverlaps(reads, ex)
+  q <- queryHits(hits); h <- subjectHits(hits)
+  if (length(q) == 0) return(NULL)   # keep the genome path's type for empty input
+  pos <- start(reads)[q]
+  idx <- ex_off[h] + ifelse(ex_strand[h] == 1L, pos - start(ex)[h], end(ex)[h] - pos) + 1L
+  wq <- if (length(w) == 1L) w else w[q]
+  flat <- coverage(IRanges(idx, width = 1L), width = as.integer(total), weight = wq)
+  res <- relist(flat, PartitioningByWidth(as.integer(widthPerGroup(grl, FALSE))))
+  names(res) <- names(grl)
+  res
 }
 
 coverage_random_access_file <- function(reads, grl, withFrames, fraction = NULL) {
