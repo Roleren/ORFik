@@ -177,3 +177,27 @@ test_that("coverageByTranscriptSum works as intended", {
   expect_equal(coverage, c(tx1_1 = 10, tx1_2 = 7))
 })
 
+
+test_that("countOverlaps(GRangesList > 5000, covRle) fast path is identical to coverageByTranscriptSum", {
+  set.seed(42)
+  chrs <- paste0("scaf", 1:300)
+  len <- setNames(rep(5000L, length(chrs)), chrs)
+  reads <- GRanges(sample(chrs, 2e4, TRUE), IRanges(sample(4900L, 2e4, TRUE), width = 1),
+                   strand = sample(c("+", "-"), 2e4, TRUE), score = sample(1:5, 2e4, TRUE))
+  seqlengths(reads) <- len[seqlevels(reads)]
+  cov <- covRleFromGR(reads, weight = "score")
+  n <- 6000
+  ex <- GRanges(sample(chrs, 2 * n, TRUE), IRanges(sample(4000L, 2 * n, TRUE), width = sample(1:900, 2 * n, TRUE)),
+                strand = rep(sample(c("+", "-"), n, TRUE), each = 2))
+  seqlevels(ex) <- seqlevels(cov@forward)
+  grl <- split(ex, rep(paste0("tx", seq_len(n)), each = 2))
+  expected <- coverageByTranscriptSum(cov, grl)
+  expect_identical(countOverlaps(grl, cov), expected)
+  expect_identical(countOverlapsW(grl, cov), expected)
+  # a double coverage strand on one chromosome gives a double result, as before
+  cov2 <- cov; cov2@forward[[1]] <- S4Vectors::Rle(as.numeric(cov2@forward[[1]]))
+  expect_identical(countOverlaps(grl, cov2), coverageByTranscriptSum(cov2, grl))
+  # fractional coverage falls back to coverageByTranscriptSum
+  cov3 <- cov; cov3@forward[[2]] <- cov3@forward[[2]] * 0.5
+  expect_identical(countOverlaps(grl, cov3), coverageByTranscriptSum(cov3, grl))
+})

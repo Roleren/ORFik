@@ -330,7 +330,13 @@ setMethod("countOverlaps",
           c("GRangesList", "covRle"),
           function(query, subject) {
             if (length(query) > 5000) {
-              coverageByTranscriptSum(subject, query)
+              # Run-length range sums (C++, one sweep per chromosome strand) give the same vector as
+              # coverageByTranscriptSum() (see .cov_regions_counts_fast() for the cases it hands back
+              # with NULL); per-chromosome Views made scaffold-rich genomes slow: zebrafish GRCz11
+              # 9.3 s -> 0.33 s per library and region set (speed_20261130).
+              res <- if (strandMode(subject) && length(unlist(query, use.names = FALSE)) > 0)
+                .cov_regions_counts_fast(list(query), subject)[[1]]
+              if (is.null(res)) coverageByTranscriptSum(subject, query) else res
             } else {
               sum(coveragePerTiling(query, subject, is.sorted = TRUE))
             }
