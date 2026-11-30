@@ -6,6 +6,8 @@ utils::globalVariables(c(
   "..formula",
   "..score_column_name",
   "..to_keep",
+  "codon_register_bad",
+  "share_contradicted",
   ".id",
   "AA",
   "CDS",

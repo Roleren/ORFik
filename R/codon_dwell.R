@@ -774,6 +774,17 @@ codon_dwell_one <- function(reads, design, library, method, min_reads_gene,
 #' the design). The dense information matrix products also use the BLAS
 #' threads of R.
 #' @param verbose logical, default TRUE.
+#' @param register_gate character, the P-site register gate (see
+#' \code{\link{codon_register_ok}}) applied before fitting: "exclude"
+#' (default) drops libraries flagged codon_register_bad with a warning that
+#' lists them, "warn" keeps them with a warning, "off" skips the check. The
+#' gate only acts when a flag table is found (register_flags, the option
+#' "ORFik.codon_register_flags" or the experiment's
+#' QC_STATS/codon_register_flags.csv); otherwise all libraries are kept.
+#' Flags are matched by df$Run (or library names) and by mapper ("unique" when
+#' the pshifted files are under "unique_mappers", else "all").
+#' @param register_flags NULL (default), a data.frame or path with the register
+#' flags, see \code{\link{codon_register_ok}}.
 #' @return a data.table with one row per library, offset and sense codon:
 #' library, offset, site ("E", "P", "A" for offsets -2, -1, 0), codon, aa,
 #' beta (log relative dwell time, sum-to-zero per library and offset) and se.
@@ -813,8 +824,11 @@ codon_dwell <- function(df = NULL, reads = NULL, cds = NULL, faFile = NULL,
                         longestPerGene = TRUE, method = c("glm", "ratio"),
                         heldout = FALSE, type = "pshifted", code = GENETIC_CODE,
                         end_bias = FALSE, shifts = NULL,
-                        threads = 4L, verbose = TRUE) {
+                        threads = 4L, verbose = TRUE,
+                        register_gate = c("exclude", "warn", "off"),
+                        register_flags = NULL) {
   method <- match.arg(method)
+  register_gate <- match.arg(register_gate)
   stopifnot(min_reads_gene >= 1, length(end_bias) == 1, !is.na(end_bias))
   end_bias <- if (is.logical(end_bias)) END_BIAS_NT * end_bias else as.integer(end_bias)
   if (end_bias < 0 || end_bias > 6) stop("end_bias must be TRUE/FALSE or 0..6 nucleotides per end")
@@ -867,6 +881,19 @@ codon_dwell <- function(df = NULL, reads = NULL, cds = NULL, faFile = NULL,
   if (end_bias > 0 && is.null(shifts)) {
     if (is.null(df)) stop("end_bias needs shifts (P-site offsets per read length) or df")
     shifts <- shifts_load(df)
+  }
+  if (register_gate != "off") {
+    runs <- names(reads); mapper <- NULL
+    if (!is.null(df)) {
+      if (!is.null(df$Run) && !anyNA(df$Run) && all(nzchar(df$Run))) runs <- as.character(df$Run)
+      p <- tryCatch(filepath(df[1, ], type), error = function(e) "")
+      mapper <- if (any(grepl("unique_mappers", p))) "unique" else "all"
+    } else if (!is.null(register_flags)) mapper <- "unique"
+    if (!is.null(df) || !is.null(register_flags)) {
+      keep <- codon_register_gate(names(reads), runs, df, register_flags,
+                                  mapper, register_gate, verbose)
+      reads <- reads[keep]
+    }
   }
   if (verbose) message("-- Codon dwell (", method, "): ", length(design$cds),
                        " CDSs, ", nrow(design$codes), " positions, ",

@@ -341,3 +341,16 @@ test_that("end_bias recovers simulated footprint end bias and removes it from en
   expect_error(codon_dwell(reads = re, design = de, end_bias = TRUE, shifts = sh, method = "ratio",
                            verbose = FALSE), "glm")
 })
+
+test_that("glm fit survives an OpenMP team smaller than threads (OMP_THREAD_LIMIT < threads)", {
+  skip_on_cran(); skip_on_os("windows")
+  script <- tempfile(fileext = ".R")
+  writeLines(c("suppressMessages(library(ORFik))",
+               "df <- ORFik.template.experiment(); df <- df[df$libtype == 'RFP', ][1, ]",
+               "res <- codon_dwell(df, offsets = -2:0, trim_start = 5, trim_end = 5, min_cds_codons = 30,",
+               "                   min_reads_gene = 10, threads = 4L, verbose = FALSE, register_gate = 'off')",
+               "stopifnot(nrow(res) > 0)", "cat('ok\\n')"), script)
+  out <- suppressWarnings(system2(file.path(R.home("bin"), "Rscript"), script, stdout = TRUE, stderr = TRUE,
+                                  env = c("OMP_THREAD_LIMIT=1", paste0("R_LIBS=", paste(.libPaths(), collapse = ":")))))
+  expect_true("ok" %in% out, info = paste(out, collapse = "\n"))
+})

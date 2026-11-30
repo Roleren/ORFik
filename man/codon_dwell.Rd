@@ -24,7 +24,9 @@ codon_dwell(
   end_bias = FALSE,
   shifts = NULL,
   threads = 4L,
-  verbose = TRUE
+  verbose = TRUE,
+  register_gate = c("exclude", "warn", "off"),
+  register_flags = NULL
 )
 }
 \arguments{
@@ -101,6 +103,19 @@ the design). The dense information matrix products also use the BLAS
 threads of R.}
 
 \item{verbose}{logical, default TRUE.}
+
+\item{register_gate}{character, the P-site register gate (see
+\code{\link{codon_register_ok}}) applied before fitting: "exclude"
+(default) drops libraries flagged codon_register_bad with a warning that
+lists them, "warn" keeps them with a warning, "off" skips the check. The
+gate only acts when a flag table is found (register_flags, the option
+"ORFik.codon_register_flags" or the experiment's
+QC_STATS/codon_register_flags.csv); otherwise all libraries are kept.
+Flags are matched by df$Run (or library names) and by mapper ("unique" when
+the pshifted files are under "unique_mappers", else "all").}
+
+\item{register_flags}{NULL (default), a data.frame or path with the register
+flags, see \code{\link{codon_register_ok}}.}
 }
 \value{
 a data.table with one row per library, offset and sense codon:
@@ -209,6 +224,7 @@ choros: https://doi.org/10.1101/2023.02.16.528794 (PMID 36865295)
 Other codon: 
 \code{\link{codon_dwell_design}()},
 \code{\link{codon_dwell_plot}()},
+\code{\link{codon_register_ok}()},
 \code{\link{codon_usage}()},
 \code{\link{codon_usage_exp}()},
 \code{\link{codon_usage_plot}()},

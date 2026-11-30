@@ -141,7 +141,11 @@ List codon_dwell_eval_cpp(RawMatrix codes, IntegerVector rows, NumericVector y,
     }
   }
   std::vector<double> h((size_t)NP * BB, 0.0);
-  for (int t = 0; t < nt; t++) for (size_t j = 0; j < h.size(); j++) h[j] += ht[t][j];
+  // the team can be smaller than nt (OMP_THREAD_LIMIT, nested or dynamic teams): buffers of threads that never ran are empty
+  for (int t = 0; t < nt; t++) {
+    if (ht[t].size() != h.size()) continue;
+    for (size_t j = 0; j < h.size(); j++) h[j] += ht[t][j];
+  }
   NumericMatrix H(P, P);
   int pr = 0;
   for (int k = 0; k < K; k++) for (int l = 0; l <= k; l++, pr++) {

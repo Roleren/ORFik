@@ -1,3 +1,24 @@
+ORFik 1.29.22
+=============
+
+Codon register gate for codon-level analyses
+--------------------------------------------
+
+    o codon_register_ok(x, flags): reads a per library P-site register flag
+      table (Run, mapper, codon_register_bad, share_contradicted; csv with an
+      optional "#" version line, or fst) and returns which libraries are safe
+      for codon-level work. An offset can have the right frame but the wrong
+      codon (e.g. -11 vs -14 at 29 nt); frame QC cannot see this.
+    o codon_dwell(register_gate = c("exclude", "warn", "off"),
+      register_flags = NULL): runs the gate first. With a flag table
+      (register_flags, option "ORFik.codon_register_flags" or the experiment's
+      QC_STATS/codon_register_flags.csv) flagged libraries are excluded with a
+      warning that lists them ("warn" keeps them). Without a flag table nothing
+      changes.
+    o Bug fix: codon_dwell() (glm) crashed with a segfault when OpenMP ran
+      fewer threads than requested (e.g. OMP_THREAD_LIMIT < threads): the
+      Hessian merge read the empty buffers of threads that never ran.
+
 ORFik 1.29.21
 =============
 
