@@ -1,0 +1,592 @@
+# Mis-shift detection and per read length correction of detected P-site offsets.
+#
+# detectRibosomeShifts() picks one offset per read length from a change point in the start codon (TIS)
+# meta-profile of 5' ends. On some libraries that change point lands on junk (offsets far from the footprint
+# geometry, an offset that puts the P-sites out of the CDS frame, or a codon that neither the initiation nor the
+# termination peak supports). The check below measures, per read length, three independent pieces of evidence on
+# the unshifted 5' ends and only touches lengths whose detected offset contradicts them:
+#  - CDS frame: share of 5' ends per frame class in the CDS body (transcript normalised). The offset decides which
+#    class becomes frame 0, so a periodic length fixes the offset modulo 3.
+#  - TIS peak: initiating ribosomes have their P-site on the start codon, so the 5' end peak sits at the offset.
+#  - TTS peak: terminating ribosomes have the stop codon in the A-site, so the 5' end peak sits at offset - 3.
+# Unflagged lengths keep the detected offset unchanged.
+
+#' Plausible range of 5' P-site offsets
+#'
+#' Range of offsets (negative, ORFik convention: P-site = 5' end - offset)
+#' accepted by the mis-shift check of \code{\link{detectRibosomeShifts}}
+#' for a cytosolic 80S / 70S monosome footprint. Footprints protect about
+#' 12 nt 5' of the P-site (observed -9 to -15 over read lengths 20 - 36 nt).
+#' Prokaryotes (MNase digestion) give more variable 5' ends, so their range is wider.
+#' @param organism character, default NULL (eukaryote range). Scientific name, used to
+#' widen the range for bacteria and archaea.
+#' @return integer vector of length 2, c(min, max), e.g. c(-15L, -9L)
+#' @family pshifting
+#' @export
+#' @examples
+#' shift_plausible_offsets()
+#' shift_plausible_offsets("Escherichia coli")
+shift_plausible_offsets <- function(organism = NULL) {
+  prok <- c("Escherichia", "Bacillus", "Mycobacterium", "Mycolicibacterium", "Staphylococcus", "Streptococcus",
+            "Salmonella", "Pseudomonas", "Vibrio", "Caulobacter", "Listeria", "Haloferax", "Methanosarcina",
+            "Sulfolobus", "Saccharolobus", "Zymomonas", "Synechocystis", "Synechococcus", "Klebsiella",
+            "Thermus", "Clostridium", "Clostridioides", "Streptomyces", "Halobacterium", "Enterococcus")
+  if (!is.null(organism) && length(organism) == 1 && !is.na(organism) &&
+      sub("[ _].*$", "", organism) %in% prok) return(c(-22L, -6L))
+  c(-15L, -9L)
+}
+
+#' CDS frame mass of 5' ends per read length over whole CDS bodies
+#'
+#' One mapping of the (collapsed) 5' ends to CDS coordinates; 5' ends at CDS positions
+#' 18 .. width - 30 (0-based, P-sites inside the CDS body) count, weighted by score.
+#' @param footprints GRanges of one based 5' ends with size and score columns
+#' @param cds GRangesList
+#' @param lengths integer
+#' @param max.positions numeric, default 1e5, at most this many CDS 5' end positions per read length are mapped
+#' @return data.table(fraction, frame, norm)
+#' @keywords internal
+shift_cds_frames <- function(footprints, cds, lengths, max.positions = 1e5) {
+  x <- footprints[footprints$size %in% lengths]
+  x <- x[x %over% cds]
+  # frame shares need no full depth: per read length, at most max.positions 5' end positions (even stride
+  # over genome sorted positions, unbiased); low depth lengths keep all positions
+  n <- tabulate(match(x$size, lengths), length(lengths))
+  if (any(n > max.positions)) {
+    keep <- unlist(lapply(seq_along(lengths), function(k) {
+      idx <- which(x$size == lengths[k])
+      if (length(idx) > max.positions) idx[unique(round(seq(1, length(idx), length.out = max.positions)))] else idx
+    }), use.names = FALSE)
+    x <- x[sort(keep)]
+  }
+  m <- GenomicFeatures::mapToTranscripts(granges(x), cds, ignore.strand = FALSE)
+  if (!length(m)) return(data.table(fraction = integer(), frame = integer(), norm = numeric()))
+  xi <- mcols(m)$xHits
+  p <- start(m) - 1L
+  cw <- widthPerGroup(cds, FALSE)[mcols(m)$transcriptsHits]
+  d <- data.table(fraction = x$size[xi], w = x$score[xi], p = p)[p >= 18L & p < cw - 30L]
+  d[, .(norm = sum(w)), by = .(fraction, frame = p %% 3L)]
+}
+
+#' Per read length evidence for P-site offsets
+#'
+#' Unshifted 5' end evidence used by the mis-shift check, built from the tables
+#' detectRibosomeShifts already computes (no extra pass over the reads):
+#' CDS frame shares from the periodicity window (CDS positions >= 18, transcript normalised)
+#' and the start codon 5' end profile (-30..29, top transcripts). The stop codon profile
+#' (-30..2, 0 = first base of the stop codon) is added later by \code{shift_evidence_tts}
+#' only for the lengths that need it.
+#' @param period data.table (fraction, position, score) of 5' ends in CDS positions 0..firstN-1,
+#' or a frame table (fraction, frame, norm) from shift_cds_frames
+#' @param tis data.table (fraction, position, score) of 5' ends in -30..29 around start codons
+#' @param lengths integer, read lengths
+#' @param cds_reads named numeric (names = lengths), CDS reads per length (depth gate), default:
+#' sum of the frame table
+#' @return a data.table, one row per read length: fraction, cds_reads, f0, f1, f2 (frame mass of
+#' 5' ends at CDS positions p, p \%\% 3 == 0/1/2), tis (list, 60 values), tts (list, NULL until added)
+#' @keywords internal
+shift_evidence <- function(period, tis, lengths, cds_reads = NULL) {
+  lengths <- sort(unique(as.integer(lengths)))
+  fr <- if (all(c("frame", "norm") %in% colnames(period))) period else
+    period[position >= 18 & fraction %in% lengths, .(norm = sum(score)), by = .(fraction, frame = position %% 3)]
+  ev <- data.table(fraction = lengths)
+  for (k in 0:2) {
+    x <- fr[frame == k]
+    data.table::set(ev, j = paste0("f", k), value = as.numeric(x$norm[match(ev$fraction, x$fraction)]))
+    data.table::set(ev, which(is.na(ev[[paste0("f", k)]])), paste0("f", k), 0)
+  }
+  if (is.null(cds_reads)) cds_reads <- fr[, .(n = sum(norm)), by = fraction][, stats::setNames(n, fraction)]
+  ev[, cds_reads := as.numeric(cds_reads[as.character(fraction)])]
+  ev[is.na(cds_reads), cds_reads := 0]
+  ev[, tis := lapply(fraction, function(l) {
+    v <- rep(0, 60); x <- tis[fraction == l & position >= -30 & position <= 29]
+    v[x$position + 31L] <- x$score; v })]
+  ev[, tts := rep(list(numeric(0)), .N)]
+  ev[]
+}
+
+#' Add stop codon 5' end profiles to shift evidence
+#' @param ev data.table from shift_evidence
+#' @param need integer, read lengths to measure
+#' @inheritParams shift_evidence
+#' @param footprints GRanges of one based 5' ends with size and score columns
+#' @param cds,tx GRangesList
+#' @return ev with the tts column filled for need
+#' @keywords internal
+shift_evidence_tts <- function(ev, need, footprints, cds, tx) {
+  need <- intersect(as.integer(need), ev$fraction)
+  if (!length(need)) return(ev)
+  # 33 nt windows (-30..2 around the first stop codon base) in transcript coordinates; only reads inside
+  # a window are mapped (one overlap + one mapping for all lengths, instead of a coverage pass per length)
+  win <- startRegion(stopCodons(cds, is.sorted = TRUE), tx, TRUE, upstream = 30, downstream = 2)
+  win <- win[widthPerGroup(win, FALSE) == 33L]
+  x <- footprints[footprints$size %in% need]
+  x <- x[x %over% win]
+  prof <- data.table(fraction = integer(), position = integer(), score = numeric())
+  if (length(x) > 0) {
+    m <- GenomicFeatures::mapToTranscripts(granges(x), win, ignore.strand = FALSE)
+    if (length(m) > 0) {
+      xi <- mcols(m)$xHits
+      prof <- data.table(fraction = x$size[xi], position = start(m) - 31L, score = x$score[xi])[
+        , .(score = sum(score)), by = .(fraction, position)]
+    }
+  }
+  for (l in need) {
+    v <- rep(0, 33); y <- prof[fraction == l & position >= -30 & position <= 2]
+    v[y$position + 31L] <- y$score
+    data.table::set(ev, which(ev$fraction == l), "tts", list(list(v)))
+  }
+  ev
+}
+
+#' Check detected P-site offsets per read length and correct mis-shifts
+#'
+#' For every read length, the detected offset is compared with the evidence from
+#' \code{\link{shift_evidence}}. A length is flagged when\cr
+#' - implausible: the offset is outside \code{plausible.offsets},\cr
+#' - wrong_frame: the length is periodic in the CDS (max frame share >= \code{min.frame}
+#' and >= \code{min.frame.ratio} times the second) and the offset puts the P-sites out of frame 0,\cr
+#' - tis_tts_disagree: clear start (TIS) and stop (TTS) 5' end peaks agree on another offset
+#' in the same frame (the TIS P-site peak is not at 0),\cr
+#' - low_contrast: no clear TIS peak and no CDS periodicity, i.e. nothing supports the offset.\cr
+#' A flagged length gets a new offset from the candidates in the plausible range that lie in the
+#' residue class of the CDS frame (frame constraint: 5' ends in CDS frame class f need offset o with
+#' o \%\% 3 == f). In this order: the candidate with the clearly highest TIS 5' end peak (not contradicted
+#' by the TTS peak), the TTS peak candidate, the sibling (study) consensus for that length, the candidate
+#' closest to the typical offset (sibling / library consensus, else -12), or the library consensus.
+#' If the new offset equals the detected one the length is kept (logged as confirmed).
+#' @param shifts data.table with fraction and offsets_start (detected offsets)
+#' @param evidence data.table from \code{\link{shift_evidence}}
+#' @param plausible.offsets integer(2), see \code{\link{shift_plausible_offsets}}
+#' @param consensus named integer vector (names = read lengths), sibling / study consensus
+#' offsets per read length, default NULL.
+#' @param min.frame numeric, default 0.40, minimum share of the dominant frame
+#' @param min.frame.ratio numeric, default 1.25, dominant / second frame share
+#' @param min.peak numeric, default 5, peak / median of the profile for a clear TIS or TTS peak
+#' @param min.cds.reads numeric, default 200, fewer 5' ends in the CDS body: frame not used
+#' @param min.cand.ratio numeric, default 1.5, a TIS / TTS candidate wins when its peak is at least this
+#' times the next candidate of the same frame class
+#' @return a list: shifts (corrected, same columns as input) and log (one row per length)
+#' @keywords internal
+shift_check <- function(shifts, evidence, plausible.offsets = shift_plausible_offsets(),
+                        consensus = NULL, min.frame = 0.40, min.frame.ratio = 1.25, min.peak = 5,
+                        min.cds.reads = 200, min.cand.ratio = 1.5) {
+  shifts <- as.data.table(shifts)
+  lo <- min(plausible.offsets); hi <- max(plausible.offsets)
+  pos_tis <- -30:29; pos_tts <- -30:2
+  peak <- function(v, p, from, to) {
+    s <- p >= from & p <= to
+    if (!length(v) || sum(v[s]) <= 0) return(list(pos = NA_integer_, strength = 0))
+    list(pos = as.integer(p[s][which.max(v[s])]), strength = max(v[s]) / max(stats::median(v), 1))
+  }
+  rows <- lapply(seq_len(nrow(shifts)), function(i) {
+    l <- as.integer(shifts$fraction[i]); o <- as.integer(shifts$offsets_start[i])
+    e <- evidence[fraction == l]
+    if (!nrow(e)) {
+      return(data.table(fraction = l, detected = o, periodic = FALSE, frame_class = NA_integer_, max_frame = NA_real_,
+                        frame0_detected = NA_real_, tis_offset = NA_integer_, tis_strength = 0,
+                        tts_offset = NA_integer_, tts_strength = 0, cds_reads = 0, flags = "no_evidence"))
+    }
+    f <- c(e$f0, e$f1, e$f2); fs <- if (sum(f) > 0) f / sum(f) else c(0, 0, 0)
+    srt <- sort(fs, decreasing = TRUE)
+    periodic <- e$cds_reads >= min.cds.reads && srt[1] >= min.frame && srt[1] / max(srt[2], 1e-9) >= min.frame.ratio
+    cls <- which.max(fs) - 1L
+    pt <- peak(e$tis[[1]], pos_tis, -22, -6)
+    ps <- peak(e$tts[[1]], pos_tts, -25, -9)
+    o_tts <- if (is.na(ps$pos)) NA_integer_ else ps$pos + 3L
+    clear_tis <- pt$strength >= min.peak; clear_tts <- ps$strength >= min.peak
+    flags <- character()
+    if (o < lo || o > hi) flags <- c(flags, "implausible")
+    if (periodic && (o %% 3L) != cls) flags <- c(flags, "wrong_frame")
+    if (clear_tis && clear_tts && !is.na(o_tts) && pt$pos == o_tts && pt$pos != o &&
+        pt$pos >= lo && pt$pos <= hi && (!periodic || (pt$pos %% 3L) == cls)) flags <- c(flags, "tis_tts_disagree")
+    if (!clear_tis && !periodic) flags <- c(flags, "low_contrast")
+    data.table(fraction = l, detected = o, periodic = periodic, frame_class = cls, max_frame = srt[1],
+               frame0_detected = fs[(o %% 3L) + 1L], tis_offset = pt$pos, tis_strength = pt$strength,
+               tts_offset = o_tts, tts_strength = ps$strength, cds_reads = e$cds_reads,
+               flags = paste(flags, collapse = ","))
+  })
+  log <- rbindlist(rows)
+  ok <- log$flags == ""
+  lib_consensus <- if (any(ok)) as.integer(round(stats::median(log$detected[ok]))) else NA_integer_
+  log[, `:=`(final = detected, method = fifelse(ok, "detected", NA_character_))]
+  # Lengths with own frame evidence are decided first; lengths without it then use the library consensus
+  # of the unflagged and the frame-corrected lengths.
+  todo <- which(!ok)
+  todo <- c(todo[log$periodic[todo]], todo[!log$periodic[todo]])
+  for (i in todo) {
+    r <- log[i]
+    if (!r$periodic) {
+      keep <- ok | (log$periodic & !is.na(log$method))
+      if (any(keep)) lib_consensus <- as.integer(round(stats::median(log$final[keep])))
+    }
+    if (r$flags == "no_evidence") { log[i, method := "detected_no_evidence"]; next }
+    cand <- lo:hi
+    if (r$periodic) cand <- cand[(cand %% 3L) == r$frame_class]
+    e <- evidence[fraction == r$fraction]
+    sib <- if (!is.null(consensus)) consensus[as.character(r$fraction)] else NA
+    sib <- if (length(sib) && !is.na(sib)) as.integer(sib) else NA_integer_
+    ref <- if (!is.na(sib)) sib else if (!is.na(lib_consensus)) lib_consensus else -12L
+    # Frame constraint: only offsets in the residue class of the CDS frame are candidates; rank them by the
+    # TIS 5' end peak (5' end at the offset), check with the TTS peak (5' end at offset - 3), tie-break: closest to
+    # the typical offset of the length (sibling or library consensus, else -12).
+    typical <- if (length(cand)) cand[order(abs(cand - ref), abs(cand + 12L))][1] else NA_integer_
+    pick <- function(v, p) {
+      # winner among the in-class candidates; leaving the typical candidate needs a clear peak:
+      # >= min.cand.ratio x the typical candidate (and x the runner-up) and >= min.peak x the profile median
+      if (is.null(v) || !length(cand)) return(NA_integer_)
+      sc <- v[match(cand + p, seq_along(v) - 31L)]
+      sc[is.na(sc)] <- 0
+      if (max(sc) <= 0) return(NA_integer_)
+      o <- order(-sc, abs(cand - ref)); best <- cand[o[1]]; s1 <- sc[o[1]]
+      s2 <- if (length(sc) > 1) sc[o[2]] else 0
+      if (s1 < min.cand.ratio * s2) return(NA_integer_)
+      if (best != typical && s1 < min.peak * max(stats::median(v), 1)) return(NA_integer_)
+      best
+    }
+    c_tis <- pick(e$tis[[1]], 0L)
+    c_tts <- pick(e$tts[[1]], -3L)
+    new <- NA_integer_; how <- NA_character_
+    if (!is.na(c_tis) && (is.na(c_tts) || c_tts == c_tis)) {
+      new <- c_tis; how <- if (r$periodic) "frame_class_tis_peak" else "tis_peak"
+    } else if (!is.na(c_tts) && is.na(c_tis)) {
+      new <- c_tts; how <- if (r$periodic) "frame_class_tts_peak" else "tts_peak"
+    } else if (!is.na(sib) && sib %in% cand) {
+      new <- sib; how <- "sibling_consensus"
+    } else if (r$periodic && length(cand)) {
+      new <- typical; how <- "frame_class_nearest_typical"
+    } else if (!is.na(lib_consensus)) {
+      new <- lib_consensus; how <- "library_consensus"
+    } else {
+      new <- r$detected; how <- "unresolved_kept"
+    }
+    # Frame guard: never accept a new offset that puts fewer P-sites in frame 0 than the detected one
+    fr3 <- c(e$f0, e$f1, e$f2)
+    if (new != r$detected && sum(fr3) > 0 &&
+        fr3[(new %% 3L) + 1L] / sum(fr3) < fr3[(r$detected %% 3L) + 1L] / sum(fr3) - 0.02) {
+      new <- r$detected; how <- paste0("kept_frame_guard_", how)
+    }
+    if (new == r$detected && !grepl("^unresolved_kept|^kept_", how)) how <- paste0("confirmed_", how)
+    log[i, `:=`(final = new, method = how)]
+  }
+  log[, frame0_final := mapply(function(l, o) {
+    e <- evidence[fraction == l]
+    if (!nrow(e)) return(NA_real_)
+    f <- c(e$f0, e$f1, e$f2); if (sum(f) == 0) NA_real_ else f[(o %% 3L) + 1L] / sum(f)
+  }, fraction, final)]
+  log[, changed := final != detected]
+  out <- copy(shifts)
+  out[, offsets_start := log$final[match(fraction, log$fraction)]]
+  if (is.integer(shifts$offsets_start)) out[, offsets_start := as.integer(offsets_start)] else
+    out[, offsets_start := as.numeric(offsets_start)]
+  list(shifts = out, log = log)
+}
+
+#' Sibling consensus offsets per read length
+#'
+#' Most common unflagged offset per read length over the other libraries of a study.
+#' @param logs list of shift_check logs (one per library)
+#' @param exclude index of the library to leave out
+#' @return named integer vector (names = read lengths)
+#' @keywords internal
+shift_sibling_consensus <- function(logs, exclude) {
+  others <- logs[-exclude]
+  others <- others[!vapply(others, is.null, logical(1))]
+  if (!length(others)) return(NULL)
+  d <- rbindlist(others)
+  d <- d[flags == ""]
+  if (!nrow(d)) return(NULL)
+  m <- d[, .N, by = .(fraction, detected)][order(fraction, -N, abs(detected + 12L))][, .SD[1], by = fraction]
+  stats::setNames(as.integer(m$detected), m$fraction)
+}
+
+#' Is an experiment row mitoribosome profiling (from its fraction)
+#'
+#' The experiment fraction column joins FRACTION with other varying columns by "_"
+#' (e.g. "mito_12h_chx_chloram", "mito__chl"), and curated values can carry a tag
+#' ("mito_auto_1"); the first "_" token is compared with known mitoribosome terms.
+#' @param df an ORFik experiment
+#' @return logical, one per row
+#' @keywords internal
+shift_is_mito <- function(df) {
+  terms <- c("mito", "mitochondrial", "mitochondria", "mitoribosome", "mitoribosomes", "mitoriboseq")
+  fr <- if ("fraction" %in% colnames(df)) as.character(df$fraction) else rep("", nrow(df))
+  fr[is.na(fr)] <- ""
+  tolower(sub("_.*$", "", fr)) %in% terms
+}
+
+#' Mitochondrial CDSs (>= 150 nt) of an annotation
+#' @param txdb a TxDb
+#' @return GRangesList (empty if no mitochondrial chromosome is found)
+#' @keywords internal
+shift_mito_cds <- function(txdb) {
+  cds <- loadRegion(txdb, "cds")
+  mt <- intersect(seqlevels(cds), c("MT", "chrM", "M", "Mt", "mitochondrion", "Mito", "chrMT", "mitochondrion_genome"))
+  if (!length(mt)) return(cds[0])
+  chr <- as.character(seqnames(unlist(range(cds))))
+  cds <- cds[chr %in% mt]
+  cds <- cds[widthPerGroup(cds, FALSE) >= 150]
+  cds[!duplicated(names(cds))]
+}
+
+#' P-site offsets for mitoribosome footprints from mitochondrial CDS frames
+#'
+#' Mitoribosomes translate the (mostly leaderless) mtDNA ORFs, so the nuclear start codon
+#' profile used by detectRibosomeShifts measures cytosolic contamination. Offsets are taken
+#' per read length from the frame of 5' ends on mitochondrial CDS bodies: the offset in
+#' 11..13 nt that puts the dominant frame on codon position 1 (measured mito offsets are -12 to -13).
+#' Lengths need >= min_reads mt CDS reads and a dominant frame share >= min_frame_frac. When no
+#' length passes, fallback_offset is used for fallback_lengths.
+#' @param footprints reads (GAlignments / GRanges / path), score = multiplicity
+#' @param mt_cds GRangesList from shift_mito_cds
+#' @param lengths integer, read lengths to test
+#' @return a list: shifts (data.table fraction, offsets_start), log
+#' @keywords internal
+shift_mito_offsets <- function(footprints, mt_cds, lengths = 25:40, min_reads = 1000, min_frame_frac = 0.42,
+                               fallback_lengths = 28:34, fallback_offset = -12L) {
+  ft <- data.table(fraction = integer(), reads = numeric(), best_frame = integer(), frame_frac = numeric())
+  if (length(mt_cds) && length(footprints)) {
+    reads <- footprints[as.character(seqnames(footprints)) %in% seqlevels(mt_cds)]
+    if (length(reads)) {
+      w <- mcols(reads)$score
+      if (is.null(w)) w <- rep(1, length(reads))
+      len <- readWidths(reads)
+      keep <- len %in% lengths
+      reads <- reads[keep]; w <- w[keep]; len <- len[keep]
+      if (length(reads)) {
+        five <- resize(granges(reads), 1L, fix = "start")
+        ft <- shift_mito_frame_table(five, w, len, mt_cds)
+      }
+    }
+  }
+  r <- shift_mito_offsets_from_frames(ft, min_reads, min_frame_frac, fallback_lengths, fallback_offset)
+  shifts <- r$shifts; method <- r$method
+  log <- merge(data.table(fraction = shifts$fraction, final = shifts$offsets_start, method = method),
+               ft, by = "fraction", all.x = TRUE)
+  list(shifts = shifts, log = log)
+}
+
+#' Frame table of 5' ends on mitochondrial CDS bodies
+#' @return data.table(fraction, reads, best_frame, frame_frac)
+#' @keywords internal
+shift_mito_frame_table <- function(five, w, len, mt_cds) {
+  empty <- data.table(fraction = integer(), reads = numeric(), best_frame = integer(), frame_frac = numeric())
+  pos <- GenomicFeatures::mapToTranscripts(five, mt_cds)
+  if (!length(pos)) return(empty)
+  xi <- mcols(pos)$xHits
+  cw <- widthPerGroup(mt_cds, TRUE)[as.character(seqnames(pos))]
+  dt <- data.table(fraction = len[xi], w = w[xi], p = start(pos), cdsw = cw)
+  dt <- dt[p > 30 & p < cdsw - 60]
+  if (!nrow(dt)) return(empty)
+  fr <- dt[, .(w = sum(w)), by = .(fraction, frame = (p - 1L) %% 3L)]
+  fr[, `:=`(reads = sum(w), frac = w / sum(w)), by = fraction]
+  best <- fr[order(-frac), .SD[1], by = fraction]
+  best[, .(fraction, reads, best_frame = as.integer(frame), frame_frac = frac)][order(fraction)]
+}
+
+#' Run the mis-shift check on one library inside detectRibosomeShifts
+#'
+#' Builds the evidence from the tables detection already computed, adds stop codon
+#' profiles only for the lengths that need them (flagged, or whose TIS peak differs from
+#' the detected offset), corrects flagged lengths and attaches the log as attribute "shift_check".
+#' @return offset table (same columns), with attribute shift_check = list(log, evidence)
+#' @keywords internal
+shift_check_library <- function(offset, tis_dt, tab, footprints, cds, tx,
+                                plausible.offsets = shift_plausible_offsets(), verbose = FALSE,
+                                consensus = NULL) {
+  cols <- c("fraction", "offsets_start")
+  frames <- shift_cds_frames(footprints, cds, offset$fraction)
+  ev <- shift_evidence(frames, tis_dt, offset$fraction)
+  first <- shift_check(offset[, cols, with = FALSE], ev, plausible.offsets, consensus = consensus)
+  # stop codon profiles only where they can matter: flagged lengths, and lengths whose clear TIS peak points to
+  # another plausible offset that the frame cannot exclude (tis_tts_disagree candidates)
+  lo <- min(plausible.offsets); hi <- max(plausible.offsets)
+  need <- first$log[flags != "" | (!is.na(tis_offset) & tis_offset != detected & tis_strength >= 5 &
+                                     tis_offset >= lo & tis_offset <= hi &
+                                     (!periodic | (tis_offset %% 3L) == frame_class))]$fraction
+  if (length(need)) {
+    ev <- shift_evidence_tts(ev, need, footprints, cds, tx)
+    first <- shift_check(offset[, cols, with = FALSE], ev, plausible.offsets, consensus = consensus)
+  }
+  log <- first$log
+  res <- copy(offset)
+  res[, offsets_start := first$shifts$offsets_start]
+  changed <- log[changed == TRUE]
+  if (nrow(changed) > 0) {
+    message("P-shift check corrected read lengths: ",
+            paste0(changed$fraction, ": ", changed$detected, " -> ", changed$final, " (", changed$flags, "; ",
+                   changed$method, ")", collapse = ", "))
+  }
+  if (verbose) {
+    message("P-shift check (per read length):")
+    print(log)
+  }
+  setattr(res, "shift_check", list(log = log, evidence = ev))
+  res
+}
+
+#' shiftFootprintsByExperiment with the mis-shift check (two passes)
+#'
+#' Pass 1 detects offsets per library (checked per read length, mitoribosome rows on
+#' mitochondrial CDSs), shifts and exports; then lengths that only had a consensus fallback are
+#' re-decided with the sibling consensus of the study, and only libraries whose offsets change
+#' are shifted and exported again.
+#' Libraries in shift.list are used as given. Decisions are written to
+#' out.dir/shift_check.csv (rows of re-shifted libraries are replaced).
+#' @return list of shift tables, as shiftFootprintsByExperiment
+#' @keywords internal
+shift_experiment_checked <- function(df, rfpFiles, path, start, stop, top_tx, minFiveUTR, minCDS,
+                                     minThreeUTR, firstN, min_reads, min_reads_TIS, accepted.lengths,
+                                     output_format, heatmap, tx, shift.list, must.be.periodic, txNames,
+                                     strict.fft, verbose, check.shifts, plausible.offsets, mito,
+                                     log, BPPARAM) {
+  is_mito <- if (mito) shift_is_mito(df) else rep(FALSE, nrow(df))
+  names(is_mito) <- rfpFiles
+  export_one <- function(rfp, file, tab) {
+    tab <- as.data.table(tab); setattr(tab, "shift_check", NULL)
+    shifted <- shiftFootprints(rfp, tab)
+    pshifts_export(shifted, paste0(path, remove.file_ext(file, basename = TRUE)), df, output_format)
+  }
+  # Pass 1 (one import per library): detect + check, shift and export
+  detected <- bplapply(rfpFiles, function(file, df, shift.list, is_mito) {
+    message(file)
+    rfp <- fimport(file)
+    shifts <- shift.list[file][[1]]
+    if (is.null(shifts) && is_mito[file]) {
+      mt <- shift_mito_cds(loadTxdb(df))
+      if (length(mt) > 0) {
+        m <- shift_mito_offsets(rfp, mt)
+        message("Mito P-shift ", basename(file), ": ", m$log$method[1], ", ",
+                paste0(m$shifts$fraction, ":", m$shifts$offsets_start, collapse = " "))
+        shifts <- m$shifts
+        setattr(shifts, "shift_check", list(log = m$log, evidence = NULL, mito = TRUE))
+      } else message("Mito P-shift ", basename(file), ": no mitochondrial CDS in annotation, using cytosolic detection")
+    }
+    if (is.null(shifts)) {
+      shifts <- detectRibosomeShifts(rfp, txdb = loadTxdb(df), start = start, stop = stop, top_tx = top_tx,
+                         minFiveUTR = minFiveUTR, minCDS = minCDS, minThreeUTR = minThreeUTR,
+                         txNames = txNames, firstN = firstN, min_reads = min_reads,
+                         min_reads_TIS = min_reads_TIS, accepted.lengths = accepted.lengths,
+                         heatmap = heatmap, tx = tx, must.be.periodic = must.be.periodic,
+                         strict.fft = strict.fft, verbose = verbose, check.shifts = check.shifts,
+                         plausible.offsets = plausible.offsets)
+    }
+    export_one(rfp, file, shifts)
+    shifts
+  }, df = df, shift.list = shift.list, is_mito = is_mito, BPPARAM = BPPARAM)
+  names(detected) <- rfpFiles
+  checks <- lapply(detected, function(x) attr(x, "shift_check"))
+  # Sibling consensus: lengths that fell back to a consensus inside their library are re-decided with the
+  # most common unflagged offset of that length in the other (non-mito) libraries of the study; only
+  # libraries whose offsets change this way are shifted again.
+  logs <- lapply(seq_along(checks), function(i)
+    if (is.null(checks[[i]]) || isTRUE(checks[[i]]$mito)) NULL else checks[[i]]$log)
+  fallback <- c("frame_class_nearest_typical", "library_consensus", "unresolved_kept")
+  redo <- integer()
+  for (i in seq_along(logs)) {
+    lg <- logs[[i]]
+    if (is.null(lg) || !any(sub("^confirmed_", "", lg$method) %in% fallback)) next
+    cons <- shift_sibling_consensus(logs, i)
+    if (is.null(cons)) next
+    ch <- shift_check(lg[, .(fraction, offsets_start = detected)], checks[[i]]$evidence, plausible.offsets,
+                      consensus = cons)
+    upd <- ch$log$fraction[sub("^confirmed_", "", ch$log$method) == "sibling_consensus" &
+                             !(sub("^confirmed_", "", lg$method) %in% c("tis_peak", "tts_peak", "frame_class_tis_peak",
+                                                                        "frame_class_tts_peak", "detected"))]
+    if (!length(upd)) next
+    new <- ch$log$final[match(upd, ch$log$fraction)]
+    old <- lg$final[match(upd, lg$fraction)]
+    lg[match(upd, fraction), c("final", "method", "frame0_final", "changed") :=
+         ch$log[match(upd, fraction), .(final, method, frame0_final, changed)]]
+    checks[[i]]$log <- lg
+    if (all(new == old)) next
+    tab <- detected[[i]]
+    tab$offsets_start[match(upd, tab$fraction)] <- new
+    detected[[i]] <- tab
+    redo <- c(redo, i)
+    message("P-shift check, sibling consensus for ", basename(rfpFiles[i]), ": ",
+            paste0(upd, ":", new, collapse = " "))
+  }
+  detected <- lapply(detected, function(x) {
+    x <- as.data.table(x); setattr(x, "shift_check", NULL); x })
+  if (length(redo)) {
+    bplapply(rfpFiles[redo], function(file, detected) {
+      export_one(fimport(file), file, detected[[file]])
+      invisible(NULL)
+    }, detected = detected, BPPARAM = BPPARAM)
+  }
+  shifts <- unname(detected)
+  if (log) {
+    rows <- lapply(seq_along(checks), function(i) {
+      if (is.null(checks[[i]]) || is.null(checks[[i]]$log)) return(NULL)
+      x <- copy(checks[[i]]$log)
+      x[, file := basename(rfpFiles[i])]
+      x
+    })
+    rows <- rbindlist(rows, fill = TRUE)
+    if (nrow(rows) > 0) {
+      data.table::setcolorder(rows, "file")
+      f <- file.path(path, "shift_check.csv")
+      if (file.exists(f)) {
+        old <- tryCatch(fread(f), error = function(e) NULL)
+        if (!is.null(old) && "file" %in% colnames(old))
+          rows <- rbindlist(list(old[!(file %in% rows$file)], rows), fill = TRUE)
+      }
+      fwrite(rows, f)
+    }
+  }
+  shifts
+}
+
+#' Mito offsets from a frame table (offset in 11..13 putting the dominant frame on codon position 1)
+#' @param ft data.table(fraction, reads, best_frame, frame_frac); best_frame = (p - 1) \%\% 3 of
+#' 1-based CDS positions p of 5' ends
+#' @return list(shifts, method)
+#' @keywords internal
+shift_mito_offsets_from_frames <- function(ft, min_reads = 1000, min_frame_frac = 0.42,
+                                           fallback_lengths = 28:34, fallback_offset = -12L) {
+  ok <- ft[reads >= min_reads & frame_frac >= min_frame_frac]
+  if (nrow(ok)) {
+    off <- vapply(ok$best_frame, function(f) (11:13)[((f + 11:13) %% 3L) == 0L], integer(1))
+    return(list(shifts = data.table(fraction = as.integer(ok$fraction), offsets_start = -as.integer(off)),
+                method = "mito_frame"))
+  }
+  list(shifts = data.table(fraction = as.integer(fallback_lengths),
+                           offsets_start = rep(as.integer(fallback_offset), length(fallback_lengths))),
+       method = "mito_fallback")
+}
+
+#' Transcript normalised 5' end meta profile per read length (fast path of windowPerReadLength)
+#'
+#' Same result as \code{windowPerReadLength(grl, tx, reads, pShifted = FALSE, upstream = 0,
+#' downstream = width - 1, zeroPosition = 0, scoring = "transcriptNormalized", acceptedLengths = lengths,
+#' drop.zero.dt = TRUE, append.zeroes = TRUE)} for windows of equal width: only reads inside a window are
+#' mapped, once for all lengths, instead of one coverage pass over all windows per read length.
+#' @param windows GRangesList of windows, all of width \code{width}
+#' @param reads GRanges of one based 5' ends with size and score columns
+#' @param lengths integer, read lengths (output in sorted order, only lengths present in reads)
+#' @return data.table(position, score, fraction), positions 0..width-1 per length
+#' @keywords internal
+shift_window_tn <- function(windows, reads, lengths, width) {
+  lengths <- sort(unique(as.integer(lengths)))
+  lengths <- lengths[lengths %in% reads$size]
+  x <- reads[reads$size %in% lengths]
+  x <- x[x %over% windows]
+  hits <- data.table(genes = integer(), position = integer(), fraction = integer(), count = numeric())
+  if (length(x) > 0) {
+    m <- GenomicFeatures::mapToTranscripts(granges(x), windows, ignore.strand = FALSE)
+    if (length(m) > 0) {
+      xi <- mcols(m)$xHits
+      hits <- data.table(genes = mcols(m)$transcriptsHits, position = start(m) - 1L,
+                         fraction = x$size[xi], count = x$score[xi])
+      hits <- hits[, .(count = sum(count)), by = .(fraction, genes, position)]
+    }
+  }
+  hits[, gene_sum := sum(count), by = .(fraction, genes)]
+  sc <- hits[, .(score = sum(count / gene_sum)), by = .(fraction, position)]
+  grid <- data.table(position = rep(seq.int(0L, width - 1L), length(lengths)),
+                     fraction = rep(lengths, each = width))
+  out <- merge(grid, sc, by = c("fraction", "position"), all.x = TRUE, sort = TRUE)
+  out[is.na(score), score := 0]
+  out[, .(position, score, fraction)]
+}

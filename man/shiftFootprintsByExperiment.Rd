@@ -27,7 +27,10 @@ shiftFootprintsByExperiment(
   heatmap = FALSE,
   must.be.periodic = TRUE,
   strict.fft = TRUE,
-  verbose = FALSE
+  verbose = FALSE,
+  check.shifts = TRUE,
+  plausible.offsets = shift_plausible_offsets(organism(df)),
+  mito = check.shifts
 )
 }
 \arguments{
@@ -125,6 +128,24 @@ counts over each ORF.}
 \item{verbose}{logical, default FALSE.
 Report details of analysis/periodogram. Good if you are not sure
 if the analysis was correct.}
+
+\item{check.shifts}{logical, default TRUE. Check every detected offset per read length
+against the CDS frame of the 5' ends, the start codon (TIS) and stop codon (TTS) 5' end
+peaks, and correct mis-shifted lengths (see \code{\link{shift_check}}): only lengths that are
+flagged (implausible offset, wrong frame, TIS and TTS peaks agreeing on another offset,
+or no supporting evidence) change; all other lengths keep the detected offset.
+The decisions are attached as attribute "shift_check". Set FALSE for the
+unchecked detection (as ORFik <= 1.29.18).}
+
+\item{plausible.offsets}{integer(2), default
+\code{shift_plausible_offsets(organism(df))} (wider for bacteria / archaea).}
+
+\item{mito}{logical, default \code{check.shifts}. Libraries whose fraction
+(first "_" token) marks mitoribosome profiling ("mito", "mitochondrial", ...) get offsets from
+the frame of 5' ends on mitochondrial CDSs (11..13 nt) instead of the nuclear start codon profile.
+With check.shifts or mito, detection and shifting run as two passes: lengths of a library
+without own evidence fall back to the sibling (study) consensus for that length, and all
+decisions are written to out.dir/shift_check.csv.}
 }
 \value{
 NULL (Objects are saved to out.dir/pshited/"name_pshifted.ofst",
@@ -169,6 +190,7 @@ Other pshifting:
 \code{\link{detectRibosomeShifts}()},
 \code{\link{shiftFootprints}()},
 \code{\link{shiftPlots}()},
+\code{\link{shift_plausible_offsets}()},
 \code{\link{shifts_load}()},
 \code{\link{shifts_save}()}
 }
