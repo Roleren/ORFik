@@ -1,3 +1,12 @@
+ORFik 1.29.21
+=============
+
+    o shift_study_register() / shift_register_apply() (internal, not wired in): review fixes. NA current
+      offsets no longer crash apply (replaced and recorded as changes); ties in frame shares or stop bins
+      give no library support (a library must uniquely favour a candidate), the support gate has its own
+      hold ("hold_stop_not_reproducible"); flat start evidence is no longer reported as agreeing; empty
+      inputs return zero-row tables with all columns. Documented: cytosolic libraries only (mito not supported).
+
 ORFik 1.29.20
 =============
 

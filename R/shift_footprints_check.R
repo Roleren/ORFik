@@ -606,11 +606,18 @@ shift_window_tn <- function(windows, reads, lengths, width) {
 #'   libraries with equal weight; the best candidate must beat the runner-up by \code{min.ratio}, be a local peak
 #'   (\code{min.peak} times the median of the pooled stop profile) and be the best candidate in at least
 #'   \code{min.support} of the libraries (reproducible across independently prepared libraries), else hold
-#'   (weak contrast);
+#'   (weak contrast: "hold_weak_stop_contrast"; not reproducible: "hold_stop_not_reproducible");
 #'  \item start check: the pooled start codon bin (5' end at o) must not favour another candidate by
 #'   \code{min.ratio} (anchors disagree: hold for adjudication).
 #' }
-#' Held lengths keep each library's current offset. Mitoribosome libraries must not be passed in.
+#' Ties: a library supports a class or candidate only when it is its unique maximum (ties give no support), and
+#' the start check only reports agreement when the start bin of the chosen register is the unique maximum (flat start
+#' evidence gives method "stop_register", not "stop_register_start_agrees").
+#' Held lengths keep each library's current offset.
+#'
+#' Cytosolic ribosomes only: the rule assumes cytosolic footprints, cytosolic start/stop codon anchors and the
+#' cytosolic plausible offsets. Mitoribosome libraries (FRACTION mito) are not supported and are not detected here:
+#' filter them out before calling (their offsets come from \code{shift_mito_offsets} on mitochondrial CDSs).
 #' @param libs named list (one element per library of one study and mapper branch) of
 #'   list(detected = data.table(fraction, offsets_start), evidence = data.table from \code{\link{shift_evidence}} with the
 #'   tts column filled for every length, see \code{\link{shift_evidence_tts}})
@@ -622,14 +629,20 @@ shift_window_tn <- function(windows, reads, lengths, width) {
 #' @param min.frame.ratio.study numeric, default 1.1, pooled top / second frame share
 #' @param min.cds.reads numeric, default 200, libraries with fewer CDS body 5' ends do not vote on the frame
 #' @return data.table(fraction, n_libs, frame_class, register, method, stop_best, stop_ratio, lib_support, start_best, start_ratio)
-#'   with register NA for held lengths
+#'   with register NA for held lengths; zero rows (same columns) when no library has evidence
 #' @keywords internal
 shift_study_register <- function(libs, plausible.offsets = shift_plausible_offsets(), min.ratio = 1.25,
                                  min.peak = 3, min.support = 0.5, min.periodic = 0.5,
                                  min.frame.ratio.study = 1.1, min.cds.reads = 200) {
   lo <- min(plausible.offsets); hi <- max(plausible.offsets)
+  empty <- data.table(fraction = integer(), n_libs = integer(), frame_class = integer(), register = integer(),
+                      method = character(), stop_best = integer(), stop_ratio = numeric(), lib_support = numeric(),
+                      start_best = integer(), start_ratio = numeric())
+  # index of the unique maximum (> 0), NA on ties or all zero: tied libraries give no support
+  uniq_max <- function(s) { m <- max(s); w <- which(s == m); if (m > 0 && length(w) == 1L) w else NA_integer_ }
   lengths <- sort(unique(unlist(lapply(libs, function(x) x$evidence$fraction))))
-  rbindlist(lapply(lengths, function(l) {
+  if (!length(lengths)) return(empty)
+  res <- rbindlist(lapply(lengths, function(l) {
     ev <- rbindlist(lapply(libs, function(x) x$evidence[fraction == l]), fill = TRUE)
     out <- data.table(fraction = l, n_libs = nrow(ev), frame_class = NA_integer_, register = NA_integer_,
                       method = NA_character_, stop_best = NA_integer_, stop_ratio = NA_real_, lib_support = NA_real_,
@@ -645,7 +658,7 @@ shift_study_register <- function(libs, plausible.offsets = shift_plausible_offse
     if (sf[1] / max(sf[2], 1e-9) < min.frame.ratio.study) return(out[, method := "hold_no_periodic_library"])
     k <- which.max(pooled_f) - 1L
     out[, frame_class := k]
-    if (mean(apply(shares, 1, which.max) - 1L == k) * length(use) / nrow(ev) < min.periodic)
+    if (sum(apply(shares, 1, uniq_max) - 1L == k, na.rm = TRUE) / nrow(ev) < min.periodic)
       return(out[, method := "hold_frame_not_supported"])
     cand <- (lo:hi)[((lo:hi) %% 3L) == k]
     if (!length(cand)) return(out[, method := "hold_no_candidate"])
@@ -662,27 +675,32 @@ shift_study_register <- function(libs, plausible.offsets = shift_plausible_offse
     ratio <- if (length(cand) > 1) pooled[o[1]] / max(pooled[o[2]], 1e-12) else Inf
     prof <- Reduce(`+`, lapply(ev$tts[has_tts], function(v) if (sum(v) > 0) v / sum(v) else v))
     localized <- pooled[o[1]] >= min.peak * max(stats::median(prof), 1e-12)
-    support <- mean(apply(stop_share, 1, function(s) cand[which.max(s)] == best & max(s) > 0))
+    support <- mean(apply(stop_share, 1, function(s) isTRUE(cand[uniq_max(s)] == best)))
     out[, `:=`(stop_best = best, stop_ratio = round(ratio, 3), lib_support = round(support, 3))]
     # start check: 5' end at o (tis positions -30..29 -> index + 31)
     start_pooled <- Reduce(`+`, lapply(ev$tis, function(v) {
       tot <- sum(v); s <- rep(0, length(cand)); if (tot > 0) s <- v[cand + 31L] / tot; s }))
-    sb <- cand[which.max(start_pooled)]
-    sr <- if (sb != best) start_pooled[cand == sb] / max(start_pooled[cand == best], 1e-12) else 1
+    sb <- if (is.null(start_pooled)) NA_integer_ else cand[uniq_max(start_pooled)]
+    sr <- if (is.na(sb)) NA_real_ else if (sb != best)
+      start_pooled[cand == sb] / max(start_pooled[cand == best], 1e-12) else 1
     out[, `:=`(start_best = sb, start_ratio = round(sr, 3))]
-    if (ratio < min.ratio || !localized || support < min.support) return(out[, method := "hold_weak_stop_contrast"])
-    if (sb != best && sr >= min.ratio) return(out[, method := "hold_anchors_disagree"])
-    out[, `:=`(register = best, method = if (sb == best) "stop_register_start_agrees" else "stop_register")]
-  }))
+    if (ratio < min.ratio || !localized) return(out[, method := "hold_weak_stop_contrast"])
+    if (support < min.support) return(out[, method := "hold_stop_not_reproducible"])
+    if (!is.na(sb) && sb != best && sr >= min.ratio) return(out[, method := "hold_anchors_disagree"])
+    out[, `:=`(register = best, method = if (isTRUE(sb == best)) "stop_register_start_agrees" else "stop_register")]
+  }), fill = TRUE)
+  rbindlist(list(empty, res), fill = TRUE)
 }
 
 #' Apply a study register to the libraries' offset tables (draft)
 #'
 #' Lengths with a register get it in every library that has the length; held lengths keep each library's offset.
+#' A library whose current offset is NA for a length with a register gets the register (recorded as a change with
+#' old = NA). Cytosolic libraries only, as \code{\link{shift_study_register}}.
 #' @param libs as in \code{\link{shift_study_register}}
 #' @param register output of \code{\link{shift_study_register}}
 #' @return list(shifts = named list of data.table(fraction, offsets_start), changes = data.table(library, fraction,
-#'   old, new, method))
+#'   old, new, method)), changes has zero rows (same columns) when nothing changes
 #' @keywords internal
 shift_register_apply <- function(libs, register) {
   reg <- register[!is.na(register)]
@@ -693,12 +711,14 @@ shift_register_apply <- function(libs, register) {
     if (any(ok)) {
       old <- d$offsets_start[i[ok]]
       d[i[ok], offsets_start := as.integer(reg$register[ok])]
-      ch <- old != reg$register[ok]
+      ch <- is.na(old) | old != reg$register[ok]
       if (any(ch)) changes[[n]] <<- data.table(library = n, fraction = reg$fraction[ok][ch], old = old[ch],
-                                              new = reg$register[ok][ch], method = reg$method[ok][ch])
+                                              new = as.integer(reg$register[ok][ch]), method = reg$method[ok][ch])
     }
     d
   })
   names(shifts) <- names(libs)
-  list(shifts = shifts, changes = rbindlist(changes))
+  empty <- data.table(library = character(), fraction = integer(), old = integer(), new = integer(),
+                      method = character())
+  list(shifts = shifts, changes = rbindlist(c(list(empty), changes), fill = TRUE))
 }
