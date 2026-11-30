@@ -590,3 +590,115 @@ shift_window_tn <- function(windows, reads, lengths, width) {
   out[is.na(score), score := 0]
   out[, .(position, score, fraction)]
 }
+
+#' One P-site register per study x read length from the stop codon (draft, not used by the pipeline yet)
+#'
+#' The frame check of \code{\link{shift_check}} fixes the offset modulo 3 (the residue class of the CDS frame),
+#' but not the codon: offsets 3 nt apart (e.g. -14 and -11) have identical frame shares. The register within the
+#' class is chosen here from the stop codon: terminating ribosomes have the last sense codon in the P-site
+#' (stop codon in the A-site), so the 5' ends of a length with offset o pile up at stop position o - 3. Per read length:
+#' \enumerate{
+#'  \item frame: the study residue class is the top class of the pooled (equal weight) CDS frame shares; it must beat the
+#'   second class by \code{min.frame.ratio.study} and be the top class in at least \code{min.periodic} of the libraries
+#'   with the length (reproducible; weakly periodic libraries count), else hold;
+#'  \item candidates: plausible offsets in that class;
+#'  \item stop register: per library, the share of 5' ends at each candidate's last-sense bin (o - 3), pooled over
+#'   libraries with equal weight; the best candidate must beat the runner-up by \code{min.ratio}, be a local peak
+#'   (\code{min.peak} times the median of the pooled stop profile) and be the best candidate in at least
+#'   \code{min.support} of the libraries (reproducible across independently prepared libraries), else hold
+#'   (weak contrast);
+#'  \item start check: the pooled start codon bin (5' end at o) must not favour another candidate by
+#'   \code{min.ratio} (anchors disagree: hold for adjudication).
+#' }
+#' Held lengths keep each library's current offset. Mitoribosome libraries must not be passed in.
+#' @param libs named list (one element per library of one study and mapper branch) of
+#'   list(detected = data.table(fraction, offsets_start), evidence = data.table from \code{\link{shift_evidence}} with the
+#'   tts column filled for every length, see \code{\link{shift_evidence_tts}})
+#' @inheritParams shift_check
+#' @param min.ratio numeric, default 1.25
+#' @param min.peak numeric, default 3
+#' @param min.support numeric, default 0.5
+#' @param min.periodic numeric, default 0.5
+#' @param min.frame.ratio.study numeric, default 1.1, pooled top / second frame share
+#' @param min.cds.reads numeric, default 200, libraries with fewer CDS body 5' ends do not vote on the frame
+#' @return data.table(fraction, n_libs, frame_class, register, method, stop_best, stop_ratio, lib_support, start_best, start_ratio)
+#'   with register NA for held lengths
+#' @keywords internal
+shift_study_register <- function(libs, plausible.offsets = shift_plausible_offsets(), min.ratio = 1.25,
+                                 min.peak = 3, min.support = 0.5, min.periodic = 0.5,
+                                 min.frame.ratio.study = 1.1, min.cds.reads = 200) {
+  lo <- min(plausible.offsets); hi <- max(plausible.offsets)
+  lengths <- sort(unique(unlist(lapply(libs, function(x) x$evidence$fraction))))
+  rbindlist(lapply(lengths, function(l) {
+    ev <- rbindlist(lapply(libs, function(x) x$evidence[fraction == l]), fill = TRUE)
+    out <- data.table(fraction = l, n_libs = nrow(ev), frame_class = NA_integer_, register = NA_integer_,
+                      method = NA_character_, stop_best = NA_integer_, stop_ratio = NA_real_, lib_support = NA_real_,
+                      start_best = NA_integer_, start_ratio = NA_real_)
+    # frame class of the study: pooled (equal weight) CDS frame shares of the libraries with enough CDS reads; it must
+    # dominate the pooled profile (min.frame.ratio.study) and be the top class in at least min.periodic of the libraries.
+    # Weakly periodic libraries (max frame share < min.frame) count: the class must be reproducible, not strong.
+    use <- which(ev$cds_reads >= min.cds.reads & (ev$f0 + ev$f1 + ev$f2) > 0)
+    if (!length(use)) return(out[, method := "hold_no_periodic_library"])
+    shares <- t(vapply(use, function(i) { f <- c(ev$f0[i], ev$f1[i], ev$f2[i]); f / sum(f) }, numeric(3)))
+    if (length(use) == 1) shares <- matrix(shares, nrow = 1)
+    pooled_f <- colMeans(shares); sf <- sort(pooled_f, decreasing = TRUE)
+    if (sf[1] / max(sf[2], 1e-9) < min.frame.ratio.study) return(out[, method := "hold_no_periodic_library"])
+    k <- which.max(pooled_f) - 1L
+    out[, frame_class := k]
+    if (mean(apply(shares, 1, which.max) - 1L == k) * length(use) / nrow(ev) < min.periodic)
+      return(out[, method := "hold_frame_not_supported"])
+    cand <- (lo:hi)[((lo:hi) %% 3L) == k]
+    if (!length(cand)) return(out[, method := "hold_no_candidate"])
+    has_tts <- vapply(ev$tts, length, integer(1)) == 33L
+    if (!any(has_tts)) return(out[, method := "hold_no_stop_profile"])
+    # per library shares at each candidate's last-sense bin (5' end at o - 3; tts positions -30..2 -> index + 31)
+    stop_share <- t(vapply(which(has_tts), function(i) {
+      v <- ev$tts[[i]]; tot <- sum(v); if (tot <= 0) return(rep(0, length(cand)))
+      idx <- cand - 3L + 31L; s <- rep(0, length(cand)); ok <- idx >= 1 & idx <= 33; s[ok] <- v[idx[ok]] / tot; s
+    }, numeric(length(cand))))
+    if (length(cand) == 1) stop_share <- matrix(stop_share, ncol = 1)
+    pooled <- colSums(stop_share)
+    o <- order(-pooled); best <- cand[o[1]]
+    ratio <- if (length(cand) > 1) pooled[o[1]] / max(pooled[o[2]], 1e-12) else Inf
+    prof <- Reduce(`+`, lapply(ev$tts[has_tts], function(v) if (sum(v) > 0) v / sum(v) else v))
+    localized <- pooled[o[1]] >= min.peak * max(stats::median(prof), 1e-12)
+    support <- mean(apply(stop_share, 1, function(s) cand[which.max(s)] == best & max(s) > 0))
+    out[, `:=`(stop_best = best, stop_ratio = round(ratio, 3), lib_support = round(support, 3))]
+    # start check: 5' end at o (tis positions -30..29 -> index + 31)
+    start_pooled <- Reduce(`+`, lapply(ev$tis, function(v) {
+      tot <- sum(v); s <- rep(0, length(cand)); if (tot > 0) s <- v[cand + 31L] / tot; s }))
+    sb <- cand[which.max(start_pooled)]
+    sr <- if (sb != best) start_pooled[cand == sb] / max(start_pooled[cand == best], 1e-12) else 1
+    out[, `:=`(start_best = sb, start_ratio = round(sr, 3))]
+    if (ratio < min.ratio || !localized || support < min.support) return(out[, method := "hold_weak_stop_contrast"])
+    if (sb != best && sr >= min.ratio) return(out[, method := "hold_anchors_disagree"])
+    out[, `:=`(register = best, method = if (sb == best) "stop_register_start_agrees" else "stop_register")]
+  }))
+}
+
+#' Apply a study register to the libraries' offset tables (draft)
+#'
+#' Lengths with a register get it in every library that has the length; held lengths keep each library's offset.
+#' @param libs as in \code{\link{shift_study_register}}
+#' @param register output of \code{\link{shift_study_register}}
+#' @return list(shifts = named list of data.table(fraction, offsets_start), changes = data.table(library, fraction,
+#'   old, new, method))
+#' @keywords internal
+shift_register_apply <- function(libs, register) {
+  reg <- register[!is.na(register)]
+  changes <- list()
+  shifts <- lapply(names(libs), function(n) {
+    d <- copy(as.data.table(libs[[n]]$detected))
+    i <- match(reg$fraction, d$fraction); ok <- !is.na(i)
+    if (any(ok)) {
+      old <- d$offsets_start[i[ok]]
+      d[i[ok], offsets_start := as.integer(reg$register[ok])]
+      ch <- old != reg$register[ok]
+      if (any(ch)) changes[[n]] <<- data.table(library = n, fraction = reg$fraction[ok][ch], old = old[ch],
+                                              new = reg$register[ok][ch], method = reg$method[ok][ch])
+    }
+    d
+  })
+  names(shifts) <- names(libs)
+  list(shifts = shifts, changes = rbindlist(changes))
+}

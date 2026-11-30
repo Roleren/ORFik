@@ -1,3 +1,15 @@
+ORFik 1.29.20
+=============
+
+P-shift: study register rule from the stop codon (internal, not used by the pipeline yet)
+------------------------------------------------------------------------------------------
+
+    o shift_study_register() / shift_register_apply() (internal): one P-site offset per study x read
+      length. The frame class comes from the pooled CDS frame shares of the study's libraries; within
+      it, candidates are ranked by the stop codon last-sense peak (5' end at offset - 3), with the start
+      codon peak as a check. Weak stop contrast or disagreeing anchors hold the length (current offsets
+      kept). Not called by shiftFootprintsByExperiment(): no behaviour change.
+
 ORFik 1.29.19
 =============
 
