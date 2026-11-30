@@ -36,6 +36,8 @@ score (coverage) length (read length)
    percent (coverage percentage of library)
    percent_length (coverage percentage of library and length)
    best_frame (TRUE/FALSE, is this the best frame per length)
+   Run (last column, only when the experiment has run ids: SRR/ERR/DRR id
+   of the library, a key that does not change with the labels)
 }
 \description{
 Per library: get coverage over CDS per frame per readlength
