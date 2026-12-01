@@ -155,6 +155,21 @@ setMethod("show",
           }
 )
 
+#' Get column of ORFik experiment
+#'
+#' Same result as the inherited DataFrame method, but without its
+#' method dispatch overhead (about 300 times faster), ORFik uses this
+#' in most functions.
+#' @param x an ORFik \code{\link{experiment}}
+#' @param name name of column, like libtype or filepath
+#' @return the column, NULL if it does not exist
+setMethod("$",
+          "experiment",
+          function(x, name) {
+            x@listData[[name]]
+          }
+)
+
 #' Internal nrow function for ORFik experiment
 #' Number of runs in experiment
 #' @param x an ORFik \code{\link{experiment}}

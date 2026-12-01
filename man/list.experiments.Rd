@@ -29,13 +29,8 @@ libtype, default (NULL, all)}
 \item{validate}{Logical, default `TRUE`. Validate that referenced library
 files exist and that the experiment layout is consistent.}
 
-\item{BPPARAM}{how many cores/threads to use when validate is TRUE
-(each experiment is then opened and validated). Not used when
-validate is FALSE: all experiment files are then parsed together
-in a single thread, which takes well below a second for thousands
-of experiments.
-default: \code{if(!validate){ BiocParallel::SerialParam()} else
- BiocParallel::bpparam()}}
+\item{BPPARAM}{not used anymore, kept for backward compatibility.
+All experiments are parsed and validated together in a single thread.}
 }
 \value{
 a data.table, 1 row per experiment with columns:\cr
@@ -47,7 +42,16 @@ a data.table, 1 row per experiment with columns:\cr
 }
 \description{
 Will only search .csv extension, also exclude any experiment
-with the word template.
+with the word template.\cr
+Results per experiment file are cached in
+"<dir>/.ORFik_cache/list_experiments.qs2", with the size and modification
+time of the file. Only new or changed files are parsed again, so a
+directory with thousands of experiments is listed in a few hundredths
+of a second. If the directory can not be written to, the cache is
+silently not used. To never use it:
+\code{options(ORFik.list.experiments.cache = FALSE)}.\cr
+If validate is TRUE, validation is done on every call (not cached),
+since library files can be removed without the experiment changing.
 }
 \examples{
 ## Make your experiments
