@@ -29,8 +29,11 @@ libtype, default (NULL, all)}
 \item{validate}{Logical, default `TRUE`. Validate that referenced library
 files exist and that the experiment layout is consistent.}
 
-\item{BPPARAM}{how many cores/threads to use? Default single thread
-if validate is FALSE, else use bpparam.
+\item{BPPARAM}{how many cores/threads to use when validate is TRUE
+(each experiment is then opened and validated). Not used when
+validate is FALSE: all experiment files are then parsed together
+in a single thread, which takes well below a second for thousands
+of experiments.
 default: \code{if(!validate){ BiocParallel::SerialParam()} else
  BiocParallel::bpparam()}}
 }

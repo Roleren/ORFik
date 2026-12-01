@@ -871,8 +871,11 @@ remove.experiments <- function(df, envir = envExp(df)) {
 #' default ("*", all experiments)
 #' @param libtypeExclusive search for experiments with exclusivly this
 #' libtype, default (NULL, all)
-#' @param BPPARAM how many cores/threads to use? Default single thread
-#' if validate is FALSE, else use bpparam.
+#' @param BPPARAM how many cores/threads to use when validate is TRUE
+#' (each experiment is then opened and validated). Not used when
+#' validate is FALSE: all experiment files are then parsed together
+#' in a single thread, which takes well below a second for thousands
+#' of experiments.
 #' default: \code{if(!validate){ BiocParallel::SerialParam()} else
 #'  BiocParallel::bpparam()}
 #' @return a data.table, 1 row per experiment with columns:\cr
@@ -906,30 +909,22 @@ list.experiments <- function(dir =  ORFik::config()["exp"],
 
   experiments <- grep(experiments, pattern = pattern, value = TRUE)
   experiments <- experiments[grep(experiments, pattern = "template", value = FALSE, invert = TRUE)]
-  experiments <- pasteDir(dir, experiments)
   if (length(experiments) == 0) {
     message(paste("Searching for experiments in dir:", dir))
     stop("No experiments found, have you made any ?")
   }
+  experiments <- pasteDir(dir, experiments)
 
-  info <- bplapply(experiments, function(x, dir, validate) { # Open each experiment in parallell
-    if (validate) {
-      e <- read.experiment(x, dir, validate)
-      list(libtype = unique(e$libtype), runs = length(e$libtype),
-           organism = e@organism, author = e@author)
-    } else {
-      e <- read.experiment.as.list(x, dir)
-      e$libtype <- e$parse_list$listData$libtype
-      list(libtype = unique(e$libtype), runs = length(e$libtype),
-           organism = e$org, author = e$author)
-    }
-  }, dir = dir, validate = validate, BPPARAM = BPPARAM)
+  if (validate) { # Open each experiment fully and validate it
+    info <- bplapply(experiments, list.experiments.info.single, dir = dir,
+                     validate = TRUE, BPPARAM = BPPARAM)
+  } else info <- list.experiments.info(experiments, dir)
 
-  info <- unlist(info, recursive = FALSE)
-  libtypes <- info[grep("libtype", names(info))]
-  samples <- unlist(info[names(info) == "runs"])
-  organism <- unlist(info[names(info) == "organism"])
-  author <- unlist(info[names(info) == "author"])
+  libtypes <- lapply(info, function(x) x$libtype)
+  names(libtypes) <- rep("libtype", length(libtypes))
+  samples <- unlist(lapply(info, function(x) x$runs))
+  organism <- unlist(lapply(info, function(x) x$organism))
+  author <- unlist(lapply(info, function(x) x$author))
 
   dt <- data.table(name = gsub("\\.csv", "", basename(experiments)), organism, author,libtypes, samples)
   dt <- dt[order(organism, name),]
@@ -941,6 +936,129 @@ list.experiments <- function(dir =  ORFik::config()["exp"],
     dt <- dt[match,]
   }
   return(dt)
+}
+
+#' Summary info of a single experiment, for list.experiments
+#'
+#' Reads the full experiment (slow path). Used when validate is TRUE and
+#' as fallback for experiment files the fast parser does not recognize.
+#' @param x path to experiment csv
+#' @inheritParams list.experiments
+#' @return a list with libtype, runs, organism and author
+#' @keywords internal
+#' @noRd
+list.experiments.info.single <- function(x, dir, validate) {
+  if (validate) {
+    e <- read.experiment(x, dir, validate)
+    list(libtype = unique(e$libtype), runs = length(e$libtype),
+         organism = e@organism, author = e@author)
+  } else {
+    e <- read.experiment.as.list(x, dir)
+    e$libtype <- e$parse_list$listData$libtype
+    list(libtype = unique(e$libtype), runs = length(e$libtype),
+         organism = e$org, author = e$author)
+  }
+}
+
+#' Summary info of many experiments, without validation (fast)
+#'
+#' Reads every file once as plain text and parses all files together:
+#' organism and author from header lines 2 and 3, libtypes from the first
+#' column of the library table and number of samples from the line count.
+#' Only files in the standard layout written by \code{\link{save.experiment}}
+#' are parsed this way, any other file (libtype not first column, quoted
+#' commas, escapes, blank lines, values that are not plain text etc.) is
+#' read with the general reader, so the result is the same as reading
+#' each experiment with \code{read.experiment(validate = FALSE)}.
+#' @param experiments character, full paths to experiment csv files
+#' @inheritParams list.experiments
+#' @return a list with one element per experiment, each a list with
+#' libtype, runs, organism and author
+#' @keywords internal
+#' @noRd
+list.experiments.info <- function(experiments, dir) {
+  comma <- as.raw(44L)
+  n_commas <- integer(length(experiments))
+  txt <- character(length(experiments))
+  size <- file.size(experiments)
+  for (i in seq_along(experiments)) {
+    bytes <- readBin(experiments[i], "raw", size[i])
+    n_commas[i] <- sum(bytes == comma)
+    txt[i] <- tryCatch(rawToChar(bytes), error = function(e) NA_character_)
+  }
+  lines <- strsplit(txt, "\n", fixed = TRUE)
+  n <- lengths(lines)
+  ok <- !is.na(txt) & n >= 5L &
+    !grepl("\r", txt, fixed = TRUE, useBytes = TRUE) &
+    !grepl("\\", txt, fixed = TRUE, useBytes = TRUE)
+  info <- vector("list", length(experiments))
+
+  if (any(ok)) {
+    n <- n[ok]
+    lines <- unlist(lines[ok], use.names = FALSE)
+    file <- rep.int(seq_along(n), n)
+    line <- sequence(n)
+    count <- function(x) nchar(x, "bytes") -
+      nchar(gsub(",", "", x, fixed = TRUE, useBytes = TRUE), "bytes")
+    # Not plain text: read.table / fread would convert the column type
+    special <- function(x) {
+      x != "" & (grepl("^\\s|\\s$", x) | !grepl("[A-Za-z]", x) |
+        toupper(x) %in% c("NA", "NAN", "INF", "T", "F", "TRUE", "FALSE") |
+        !is.na(suppressWarnings(as.complex(x))))
+    }
+    # Info lines 1-3 (one column per file): key in field 5, value in field 6
+    head <- matrix(lines[line <= 3L], nrow = 3L)
+    field <- "(?:\"[^\",]*\"|[^\",'#]*)"
+    key_value <- paste0("^(?:", field, ",){4}(", field, "),(", field, ")(?:,",
+                        field, ")*$")
+    key <- gsub("\"", "", sub(key_value, "\\1", head, perl = TRUE), fixed = TRUE)
+    value <- gsub("\"", "", sub(key_value, "\\2", head, perl = TRUE), fixed = TRUE)
+    dim(key) <- dim(value) <- dim(head)
+    head_commas <- matrix(count(head), nrow = 3L)
+    bad <- !grepl(key_value, head, perl = TRUE) | special(key) | special(value) |
+      head_commas != rep(head_commas[1L, ], each = 3L)
+    valid <- colSums(matrix(bad, nrow = 3L)) == 0L &
+      !(colSums(key != "") == 0L & colSums(value != "") > 0L)
+    # Library table: libtype must be first column, with plain text values,
+    # and all lines the same number of columns (as the info lines)
+    header <- lines[line == 4L]
+    header_columns <- count(gsub("\"[^\"]*\"", "", header))
+    is_lib <- line > 4L
+    libtype <- substr(lines[is_lib], 1L,
+                      regexpr(",", lines[is_lib], fixed = TRUE) - 1L)
+    libtype <- factor(libtype)
+    plain <- grepl("^(\"?)[A-Za-z][A-Za-z0-9_.-]*\\1$", levels(libtype)) &
+      !special(gsub("\"", "", levels(libtype), fixed = TRUE))
+    lib_bad <- !plain[as.integer(libtype)]
+    levels(libtype) <- gsub("\"", "", levels(libtype), fixed = TRUE)
+    valid <- valid & grepl("^\"?libtype\"?,", header) &
+      !(seq_along(n) %in% file[is_lib][lib_bad]) &
+      head_commas[1L, ] == header_columns
+    uneven <- (n_commas[ok] - colSums(head_commas)) != count(header) * (n - 3L)
+    if (any(uneven & valid)) { # Commas inside quotes ? Count per line without
+      check <- which(is_lib & file %in% which(uneven & valid))
+      check <- check[count(lines[check]) != header_columns[file[check]]]
+      columns <- count(gsub("\"[^\"]*\"", "", lines[check]))
+      uneven[uneven] <- seq_along(n)[uneven] %in%
+        file[check][columns != header_columns[file[check]]]
+    }
+    valid <- valid & !uneven
+
+    organism <- ifelse(key[2L, ] == "organism", value[2L, ], "")
+    author <- ifelse(key[3L, ] == "author", value[3L, ], "")
+    libtypes <- lapply(split(libtype, factor(file[is_lib], seq_along(n))),
+                       function(x) as.character(unique(x)))
+    fast <- lapply(which(valid), function(i) {
+      list(libtype = libtypes[[i]], runs = n[i] - 4L, organism = organism[i],
+           author = author[i])
+    })
+    info[which(ok)[valid]] <- fast
+    ok[ok] <- valid
+  }
+  # Non standard files: general reader
+  info[!ok] <- lapply(experiments[!ok], list.experiments.info.single,
+                      dir = dir, validate = FALSE)
+  return(info)
 }
 
 #' An ORFik experiment to see how it looks
