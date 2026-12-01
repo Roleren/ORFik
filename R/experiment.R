@@ -955,7 +955,8 @@ list.experiments <- function(dir =  ORFik::config()["exp"],
     message(paste("Searching for experiments in dir:", dir))
     stop("No experiments found, have you made any ?")
   }
-  experiments <- pasteDir(dir, experiments)
+  # Same as pasteDir(dir, experiments), cleaning of dir done once
+  experiments <- paste0(pasteDir(dir, ""), experiments)
 
   info <- list.experiments.info.cached(experiments, dir, all_experiments)
   if (validate) list.experiments.validate(experiments, dir)
