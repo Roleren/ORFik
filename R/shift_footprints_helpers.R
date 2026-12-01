@@ -53,10 +53,22 @@ isPeriodic <- function(x, info = NULL, verbose = FALSE, strict.fft = TRUE) {
 
 #' Get the offset for specific RiboSeq read width
 #'
-#' Creates sliding windows of transcript normalized counts per position
-#' and check which window has most in upstream window vs downstream window.
-#' Pick the position with highest absolute value maximum of the window difference.
-#' Checks windows with split sites between positions -17 to -7, where 0 is TIS.
+#' Creates sliding windows of counts per position around the start codon (TIS)
+#' and finds the split point with the largest rise from the upstream window to the
+#' downstream window: initiating ribosomes have the start codon in the P-site, so the
+#' 5' ends pile up at the P-site offset and the profile rises there.
+#' Only split sites in one frame class (5' end position modulo 3, 0 = TIS) are tested,
+#' since the offset decides which 5' ends land in frame 0 of the CDS.\cr
+#' The frame class should come from the CDS body (argument \code{frame}, as
+#' \code{\link{detectRibosomeShifts}} does since ORFik 1.29.23). Without it (frame = NULL)
+#' the dominant class of the first \code{max.pos} positions of x is used. That window is
+#' mostly 5' UTR and the initiation peak, so its class often differs from the CDS body
+#' (wrong-frame offsets in ORFik <= 1.29.22).\cr
+#' Split sites are positions -15 to -9 (default interval, two or three per frame class), where 0 is TIS.
+#' Up and downstream windows contain only positions of the same frame class, and only a
+#' rise counts (a drop in the profile is never chosen). A penalty for distance to the
+#' typical offset of the class (-12, -11 or -13) breaks near ties. If no split site gives
+#' a rise, the typical offset of the class is returned.
 #' Normally you expect the shift around -12 for Ribo-seq, in TCP-seq / RCP-seq
 #' it is usually a bit higher, usually because of cross-linking variations.
 #'
@@ -70,64 +82,67 @@ isPeriodic <- function(x, info = NULL, verbose = FALSE, strict.fft = TRUE) {
 #' @param feature (character) either "start" or "stop"
 #' @param max.pos integer, default 40L, subset x to go from index 1 to max.pos,
 #'  if tail is not relevant.
-#' @param interval integer vector , default seq.int(14L, 24L).
-#'  The possible shift locations, default
-#'  Seperation points for upstream and downstream windows.
-#'  That is (+/- 5 from -12) position.
-#' @param center.pos integer, default 12. Centering position for likely p-site.
-#' A first qualified guess to save time. 12 means 12 bases before TIS.
+#' @param interval integer vector, default seq.int(16L, 22L) (positions -15 to -9).
+#'  Indices of x (split points between the upstream and downstream windows) that are
+#'  tested; only those in the frame class are used.
+#' @param center.pos integer, default 12. Typical offset (12 means 12 bases before TIS);
+#' the penalty is centered on the member of the frame class closest to it.
 #' @param info specify read length if wanted for verbose output.
 #' @param verbose logical, default FALSE. Report details of change point analysis.
+#' @param frame integer (0, 1 or 2) or NULL (default). Frame class of 5' ends in the CDS body
+#' (5' end position relative to the TIS modulo 3; the class the P-sites must land in frame 0 from).
+#' NULL: estimated from the TIS window (legacy, not recommended).
 #' @return a single numeric offset, -12 would mean p-site is 12 bases upstream
 #' @keywords internal
 #' @family pshifting
 #'
 changePointAnalysis <- function(x, feature = "start", max.pos = 40L,
-                                interval = seq.int(14L, 24L),
-                                center.pos = 12, info = NULL, verbose = FALSE) {
+                                interval = seq.int(16L, 22L),
+                                center.pos = 12, info = NULL, verbose = FALSE,
+                                frame = NULL) {
   if (length(x) == 0) stop("Length of x is 0")
   if (max.pos > length(x)) stop("Can not subset max.pos > length of x")
   if (!all(interval %in% seq.int(x)))
     stop("interval vector must be subset of x indices!")
   meta <- x[seq.int(max.pos)] # First 40 or other specified
   pos <- -(length(x)/2):(length(x)/2 - 1) # The positions
-  frames <- rep(c(0,1,2), 20)[seq.int(max.pos)] # Frame vector
-  # Find best frame
-  max.frame = which.max(c(sum(meta[frames == 0]), sum(meta[frames == 1]),
-                        sum(meta[frames == 2]))) - 1
-  # subset to best frame
-  interval <- interval[c(0,1,2) %% 3 == max.frame] - (pos[interval[1]] %% 3)
+  cls <- pos[seq.int(max.pos)] %% 3 # frame class of each position (0 = TIS class)
+  if (is.null(frame) || length(frame) != 1 || is.na(frame)) {
+    # legacy: dominant class of the TIS window
+    max.frame <- which.max(c(sum(meta[cls == 0]), sum(meta[cls == 1]), sum(meta[cls == 2]))) - 1
+  } else {
+    max.frame <- as.integer(frame) %% 3L
+  }
   if (feature == "start") {
-    means <- c()
-    downs <- c()
-    ups <- c()
-    # upstream window vs downstream window, Check counts in area: pos -18 to -6
-    for (j in interval) {
-      down <- meta[seq.int(j, max.pos, by = 3)]
-      downstream <- mean(down) # down window
-      up <- meta[seq.int(1, j - 1, by = 3)]
-      upstream <- mean(up) # up window
-      m <- downstream - upstream
-      downs <- c(downs, downstream); ups <- c(ups, upstream)
-      means <- c(means, m)
+    # split sites of the frame class; each needs >= 1 upstream position of the same class
+    interval <- interval[(pos[interval] %% 3) == max.frame & interval > 3 & interval <= max.pos]
+    if (length(interval) == 0) stop("No split site of frame class ", max.frame, " in interval")
+    means <- downs <- ups <- numeric(length(interval))
+    for (k in seq_along(interval)) {
+      j <- interval[k]
+      downstream <- mean(meta[seq.int(j, max.pos, by = 3)]) # down window (same class)
+      upstream <- mean(meta[rev(seq.int(j - 3, 1, by = -3))]) # up window (same class)
+      downs[k] <- downstream; ups[k] <- upstream
+      means[k] <- downstream - upstream
     }
-    # Find center position of frame:
-    center.pos <- c(center.pos, center.pos -1, center.pos+2)[max.frame + 1]
-    # New scaler, punishes rare extreme regions far away from center position.
-    scaled_means <- means / (abs(pos[interval] + center.pos) + 1)^0.25
+    # Typical offset of the class (member closest to -center.pos): -12, -11, -13 for classes 0, 1, 2
+    near <- -center.pos + c(-1, 0, 1)
+    typical <- near[(near %% 3) == max.frame]
+    # Penalty for distance to the typical offset (breaks near ties, punishes rare extreme regions)
+    scaled_means <- means / (abs(pos[interval] - typical) + 1)^0.25
 
     # Debug information:
     if (verbose) {
       dt <- data.table(ups, downs, means, scaled_means, pos = pos[interval])
-      message("Info / Read length: ", info)
-      message("Possible change points of the max frame with sliding windows:")
+      message("Info / Read length: ", info, ", frame class: ", max.frame)
+      message("Possible change points of the frame class with sliding windows:")
       print(dt)
     }
-    #
-    offset <- pos[interval[which.max(abs(scaled_means))]]
+    # Only a rise counts: the 5' ends of initiating ribosomes pile up at the offset
+    offset <- as.integer(if (any(scaled_means > 0)) pos[interval[which.max(scaled_means)]] else typical)
   } else if (feature == "stop") {
     shift <- which.max(meta)
-    offset <- pos[shift] + 6
+    offset <- as.integer(pos[shift] + 6L)
   }
   return(offset)
 }

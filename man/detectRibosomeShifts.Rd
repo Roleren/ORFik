@@ -26,7 +26,9 @@ detectRibosomeShifts(
   strict.fft = TRUE,
   verbose = FALSE,
   check.shifts = TRUE,
-  plausible.offsets = shift_plausible_offsets()
+  plausible.offsets = shift_plausible_offsets(),
+  cds.frame = TRUE,
+  frame.only = FALSE
 )
 }
 \arguments{
@@ -120,6 +122,16 @@ unchecked detection (as ORFik <= 1.29.18).}
 
 \item{plausible.offsets}{integer(2), default \code{shift_plausible_offsets()}, the range of
 offsets accepted by the check (see \code{\link{shift_plausible_offsets}}).}
+
+\item{cds.frame}{logical, default TRUE. Take the frame class of each read length (which 5' ends
+become frame 0) from the 5' ends in the CDS bodies (CDS positions 18 .. width - 30) and search the
+start codon change point only in that class. FALSE: frame class from the 40 nt start codon window
+(ORFik <= 1.29.22; that window is mostly 5' UTR and initiation peak and often disagrees with the CDS).
+Lengths with too few CDS reads (< 200) or no dominant class use the start codon window.}
+
+\item{frame.only}{logical, default FALSE. Passed to the check (see \code{\link{shift_check}}):
+TRUE corrects only the frame (no codon choice from 5' end start / stop codon peaks), use it for
+prokaryotes (\code{\link{shift_is_prokaryote}}).}
 }
 \value{
 a data.table with lengths of footprints and their predicted
@@ -195,6 +207,7 @@ Other pshifting:
 \code{\link{shiftFootprints}()},
 \code{\link{shiftFootprintsByExperiment}()},
 \code{\link{shiftPlots}()},
+\code{\link{shift_is_prokaryote}()},
 \code{\link{shift_plausible_offsets}()},
 \code{\link{shifts_load}()},
 \code{\link{shifts_save}()}

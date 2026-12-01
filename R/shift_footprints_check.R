@@ -27,13 +27,55 @@
 #' shift_plausible_offsets()
 #' shift_plausible_offsets("Escherichia coli")
 shift_plausible_offsets <- function(organism = NULL) {
+  if (shift_is_prokaryote(organism)) return(c(-22L, -6L))
+  c(-15L, -9L)
+}
+
+#' Is an organism a prokaryote (for P-site offset checks)
+#'
+#' Genus list of bacteria and archaea with Ribo-seq data. Prokaryote footprints (MNase digestion) have
+#' variable 5' ends, so the P-site offset check of \code{\link{detectRibosomeShifts}} only corrects the
+#' frame for them (argument \code{frame.only}) and uses a wider plausible range.
+#' @inheritParams shift_plausible_offsets
+#' @return logical(1)
+#' @family pshifting
+#' @export
+#' @examples
+#' shift_is_prokaryote("Escherichia coli")
+#' shift_is_prokaryote("Homo sapiens")
+shift_is_prokaryote <- function(organism = NULL) {
   prok <- c("Escherichia", "Bacillus", "Mycobacterium", "Mycolicibacterium", "Staphylococcus", "Streptococcus",
             "Salmonella", "Pseudomonas", "Vibrio", "Caulobacter", "Listeria", "Haloferax", "Methanosarcina",
             "Sulfolobus", "Saccharolobus", "Zymomonas", "Synechocystis", "Synechococcus", "Klebsiella",
-            "Thermus", "Clostridium", "Clostridioides", "Streptomyces", "Halobacterium", "Enterococcus")
-  if (!is.null(organism) && length(organism) == 1 && !is.na(organism) &&
-      sub("[ _].*$", "", organism) %in% prok) return(c(-22L, -6L))
-  c(-15L, -9L)
+            "Thermus", "Clostridium", "Clostridioides", "Streptomyces", "Halobacterium", "Enterococcus",
+            "Mycoplasma", "Mycoplasmoides", "Shewanella", "Acinetobacter", "Yersinia", "Shigella", "Borrelia",
+            "Chlamydia", "Campylobacter", "Helicobacter", "Lactococcus", "Lactobacillus", "Corynebacterium",
+            "Agrobacterium", "Sinorhizobium", "Rhodobacter", "Anabaena", "Nostoc", "Prochlorococcus",
+            "Methanococcus", "Methanocaldococcus", "Thermococcus", "Pyrococcus", "Haloarcula", "Deinococcus")
+  !is.null(organism) && length(organism) == 1 && !is.na(organism) &&
+    tolower(sub("[ _].*$", "", trimws(organism))) %in% tolower(prok)
+}
+
+#' Frame class of 5' ends in the CDS body per read length
+#'
+#' The class (5' end CDS position modulo 3, 0 = first base of the start codon) with the most 5' ends;
+#' a P-site offset o puts P-sites in frame 0 when o \%\% 3 equals it.
+#' @param frames data.table(fraction, frame, norm), from shift_cds_frames
+#' @param lengths integer, read lengths
+#' @param min.reads numeric, default 200, fewer 5' ends in the CDS body: NA
+#' @param min.ratio numeric, default 1.1, top class / second class, else NA
+#' @return integer vector named by lengths, NA where the class is not determined
+#' @keywords internal
+shift_frame_class <- function(frames, lengths, min.reads = 200, min.ratio = 1.1) {
+  res <- vapply(lengths, function(l) {
+    x <- frames[frames$fraction == l]
+    f <- c(0, 0, 0); f[x$frame + 1L] <- x$norm
+    if (sum(f) < min.reads) return(NA_integer_)
+    srt <- sort(f, decreasing = TRUE)
+    if (srt[1] < min.ratio * srt[2]) return(NA_integer_)
+    as.integer(which.max(f) - 1L)
+  }, integer(1))
+  stats::setNames(res, lengths)
 }
 
 #' CDS frame mass of 5' ends per read length over whole CDS bodies
@@ -144,17 +186,30 @@ shift_evidence_tts <- function(ev, need, footprints, cds, tx) {
 #' For every read length, the detected offset is compared with the evidence from
 #' \code{\link{shift_evidence}}. A length is flagged when\cr
 #' - implausible: the offset is outside \code{plausible.offsets},\cr
-#' - wrong_frame: the length is periodic in the CDS (max frame share >= \code{min.frame}
-#' and >= \code{min.frame.ratio} times the second) and the offset puts the P-sites out of frame 0,\cr
+#' - wrong_frame: the length is periodic in the CDS (at least \code{min.cds.reads} 5' ends in the CDS body,
+#' max frame share >= \code{min.frame} and >= \code{min.frame.ratio} times the second; or a strong frame,
+#' share >= 0.5 and >= 2 times the second, from \code{min.cds.reads.strong} 5' ends) and the offset puts
+#' the P-sites out of frame 0,\cr
 #' - tis_tts_disagree: clear start (TIS) and stop (TTS) 5' end peaks agree on another offset
-#' in the same frame (the TIS P-site peak is not at 0),\cr
+#' (in the frame class when periodic; not tested with \code{frame.only}),\cr
 #' - low_contrast: no clear TIS peak and no CDS periodicity, i.e. nothing supports the offset.\cr
-#' A flagged length gets a new offset from the candidates in the plausible range that lie in the
-#' residue class of the CDS frame (frame constraint: 5' ends in CDS frame class f need offset o with
-#' o \%\% 3 == f). In this order: the candidate with the clearly highest TIS 5' end peak (not contradicted
-#' by the TTS peak), the TTS peak candidate, the sibling (study) consensus for that length, the candidate
-#' closest to the typical offset (sibling / library consensus, else -12), or the library consensus.
-#' If the new offset equals the detected one the length is kept (logged as confirmed).
+#' A peak is clear when it is >= \code{min.peak} times the profile median and has >= \code{min.peak.reads} reads.\cr
+#' Flagged lengths are only changed with evidence for the new offset (since ORFik 1.29.23):\cr
+#' - candidates are \code{candidate.offsets} (default -18..-6, always covering the plausible range),
+#' restricted to the CDS frame class when periodic; a candidate outside \code{plausible.offsets} can only be
+#' chosen by a clear peak,\cr
+#' - TIS and TTS peaks agreeing on a candidate: that candidate (periodic or not),\cr
+#' - periodic lengths: a clear TIS peak not contradicted by the TTS peak; otherwise a frame-only fix: the
+#' in-class plausible candidate within 2 nt of the detected offset (any in-class plausible candidate when the
+#' detected offset is implausible) chosen by the TTS peak, the sibling (study) consensus or the typical offset,\cr
+#' - not periodic and no agreeing peaks (e.g. low_contrast, low depth): kept ("kept_no_evidence"),\cr
+#' - \code{frame.only = TRUE} (prokaryotes: 5' end start codon peaks do not identify the codon): only the
+#' frame is corrected, to the in-class plausible candidate nearest the detected offset.\cr
+#' A frame guard keeps the detected offset when the new one lowers frame 0 by more than 2 points.
+#' If the new offset equals the detected one the length is kept (logged as confirmed).\cr
+#' The check works per library and mapper branch. Callers with several mapper branches of one library
+#' (all / unique mappers) should decide once and reuse the table for the other branch
+#' (massiveNGSpipe copies the all-mapper offsets to the unique-mapper branch).
 #' @param shifts data.table with fraction and offsets_start (detected offsets)
 #' @param evidence data.table from \code{\link{shift_evidence}}
 #' @param plausible.offsets integer(2), see \code{\link{shift_plausible_offsets}}
@@ -163,21 +218,32 @@ shift_evidence_tts <- function(ev, need, footprints, cds, tx) {
 #' @param min.frame numeric, default 0.40, minimum share of the dominant frame
 #' @param min.frame.ratio numeric, default 1.25, dominant / second frame share
 #' @param min.peak numeric, default 5, peak / median of the profile for a clear TIS or TTS peak
-#' @param min.cds.reads numeric, default 200, fewer 5' ends in the CDS body: frame not used
+#' @param min.cds.reads numeric, default 20000, fewer 5' ends in the CDS body: no frame call
+#' (was 200 in ORFik <= 1.29.22), unless the frame is strong (see min.cds.reads.strong)
+#' @param min.cds.reads.strong numeric, default 2000, a strong frame (dominant share >= 0.5 and >= 2 times
+#' the second) is called from this many CDS body 5' ends
 #' @param min.cand.ratio numeric, default 1.5, a TIS / TTS candidate wins when its peak is at least this
 #' times the next candidate of the same frame class
+#' @param min.peak.reads numeric, default 20, minimum reads at a peak for it to be clear
+#' @param candidate.offsets integer(2), default c(-18L, -6L), range of candidate offsets for a correction
+#' (extended to cover plausible.offsets)
+#' @param frame.only logical, default FALSE. TRUE (prokaryotes, see \code{\link{shift_is_prokaryote}}):
+#' frame-only correction, no codon choice from 5' end peaks.
 #' @return a list: shifts (corrected, same columns as input) and log (one row per length)
 #' @keywords internal
 shift_check <- function(shifts, evidence, plausible.offsets = shift_plausible_offsets(),
                         consensus = NULL, min.frame = 0.40, min.frame.ratio = 1.25, min.peak = 5,
-                        min.cds.reads = 200, min.cand.ratio = 1.5) {
+                        min.cds.reads = 20000, min.cand.ratio = 1.5, min.peak.reads = 20,
+                        candidate.offsets = c(-18L, -6L), frame.only = FALSE, min.cds.reads.strong = 2000) {
   shifts <- as.data.table(shifts)
   lo <- min(plausible.offsets); hi <- max(plausible.offsets)
+  clo <- min(c(candidate.offsets, lo)); chi <- max(c(candidate.offsets, hi))
   pos_tis <- -30:29; pos_tts <- -30:2
   peak <- function(v, p, from, to) {
     s <- p >= from & p <= to
-    if (!length(v) || sum(v[s]) <= 0) return(list(pos = NA_integer_, strength = 0))
-    list(pos = as.integer(p[s][which.max(v[s])]), strength = max(v[s]) / max(stats::median(v), 1))
+    if (!length(v) || sum(v[s]) <= 0) return(list(pos = NA_integer_, strength = 0, reads = 0))
+    list(pos = as.integer(p[s][which.max(v[s])]), strength = max(v[s]) / max(stats::median(v), 1),
+         reads = max(v[s]))
   }
   rows <- lapply(seq_len(nrow(shifts)), function(i) {
     l <- as.integer(shifts$fraction[i]); o <- as.integer(shifts$offsets_start[i])
@@ -189,17 +255,20 @@ shift_check <- function(shifts, evidence, plausible.offsets = shift_plausible_of
     }
     f <- c(e$f0, e$f1, e$f2); fs <- if (sum(f) > 0) f / sum(f) else c(0, 0, 0)
     srt <- sort(fs, decreasing = TRUE)
-    periodic <- e$cds_reads >= min.cds.reads && srt[1] >= min.frame && srt[1] / max(srt[2], 1e-9) >= min.frame.ratio
+    ratio <- srt[1] / max(srt[2], 1e-9)
+    periodic <- (e$cds_reads >= min.cds.reads && srt[1] >= min.frame && ratio >= min.frame.ratio) ||
+      (e$cds_reads >= min.cds.reads.strong && srt[1] >= 0.5 && ratio >= 2)
     cls <- which.max(fs) - 1L
-    pt <- peak(e$tis[[1]], pos_tis, -22, -6)
-    ps <- peak(e$tts[[1]], pos_tts, -25, -9)
+    pt <- peak(e$tis[[1]], pos_tis, clo, chi)
+    ps <- peak(e$tts[[1]], pos_tts, clo - 3L, chi - 3L)
     o_tts <- if (is.na(ps$pos)) NA_integer_ else ps$pos + 3L
-    clear_tis <- pt$strength >= min.peak; clear_tts <- ps$strength >= min.peak
+    clear_tis <- pt$strength >= min.peak && pt$reads >= min.peak.reads
+    clear_tts <- ps$strength >= min.peak && ps$reads >= min.peak.reads
     flags <- character()
     if (o < lo || o > hi) flags <- c(flags, "implausible")
     if (periodic && (o %% 3L) != cls) flags <- c(flags, "wrong_frame")
-    if (clear_tis && clear_tts && !is.na(o_tts) && pt$pos == o_tts && pt$pos != o &&
-        pt$pos >= lo && pt$pos <= hi && (!periodic || (pt$pos %% 3L) == cls)) flags <- c(flags, "tis_tts_disagree")
+    if (!frame.only && clear_tis && clear_tts && !is.na(o_tts) && pt$pos == o_tts && pt$pos != o &&
+        (!periodic || (pt$pos %% 3L) == cls)) flags <- c(flags, "tis_tts_disagree")
     if (!clear_tis && !periodic) flags <- c(flags, "low_contrast")
     data.table(fraction = l, detected = o, periodic = periodic, frame_class = cls, max_frame = srt[1],
                frame0_detected = fs[(o %% 3L) + 1L], tis_offset = pt$pos, tis_strength = pt$strength,
@@ -210,8 +279,8 @@ shift_check <- function(shifts, evidence, plausible.offsets = shift_plausible_of
   ok <- log$flags == ""
   lib_consensus <- if (any(ok)) as.integer(round(stats::median(log$detected[ok]))) else NA_integer_
   log[, `:=`(final = detected, method = fifelse(ok, "detected", NA_character_))]
-  # Lengths with own frame evidence are decided first; lengths without it then use the library consensus
-  # of the unflagged and the frame-corrected lengths.
+  # Lengths with own frame evidence are decided first; the typical offset of the others then uses the library
+  # consensus of the unflagged and the frame-corrected lengths.
   todo <- which(!ok)
   todo <- c(todo[log$periodic[todo]], todo[!log$periodic[todo]])
   for (i in todo) {
@@ -221,52 +290,68 @@ shift_check <- function(shifts, evidence, plausible.offsets = shift_plausible_of
       if (any(keep)) lib_consensus <- as.integer(round(stats::median(log$final[keep])))
     }
     if (r$flags == "no_evidence") { log[i, method := "detected_no_evidence"]; next }
-    cand <- lo:hi
+    o <- r$detected
+    cand <- clo:chi
     if (r$periodic) cand <- cand[(cand %% 3L) == r$frame_class]
+    inner <- cand[cand >= lo & cand <= hi]             # plausible candidates
     e <- evidence[fraction == r$fraction]
     sib <- if (!is.null(consensus)) consensus[as.character(r$fraction)] else NA
     sib <- if (length(sib) && !is.na(sib)) as.integer(sib) else NA_integer_
     ref <- if (!is.na(sib)) sib else if (!is.na(lib_consensus)) lib_consensus else -12L
-    # Frame constraint: only offsets in the residue class of the CDS frame are candidates; rank them by the
-    # TIS 5' end peak (5' end at the offset), check with the TTS peak (5' end at offset - 3), tie-break: closest to
-    # the typical offset of the length (sibling or library consensus, else -12).
-    typical <- if (length(cand)) cand[order(abs(cand - ref), abs(cand + 12L))][1] else NA_integer_
+    nearest <- function(x, to) if (length(x)) x[order(abs(x - to), abs(x - ref), abs(x + 12L))][1] else NA_integer_
+    typical <- nearest(inner, ref)
     pick <- function(v, p) {
-      # winner among the in-class candidates; leaving the typical candidate needs a clear peak:
-      # >= min.cand.ratio x the typical candidate (and x the runner-up) and >= min.peak x the profile median
-      if (is.null(v) || !length(cand)) return(NA_integer_)
+      # winner among the candidates: >= min.cand.ratio x the runner-up, >= min.peak.reads reads, and (unless it is
+      # the typical plausible candidate) >= min.peak x the profile median; outside the plausible range always clear
+      if (is.null(v) || !length(v) || !length(cand)) return(NA_integer_)
       sc <- v[match(cand + p, seq_along(v) - 31L)]
       sc[is.na(sc)] <- 0
       if (max(sc) <= 0) return(NA_integer_)
-      o <- order(-sc, abs(cand - ref)); best <- cand[o[1]]; s1 <- sc[o[1]]
-      s2 <- if (length(sc) > 1) sc[o[2]] else 0
-      if (s1 < min.cand.ratio * s2) return(NA_integer_)
-      if (best != typical && s1 < min.peak * max(stats::median(v), 1)) return(NA_integer_)
+      oo <- order(-sc, abs(cand - ref)); best <- cand[oo[1]]; s1 <- sc[oo[1]]
+      s2 <- if (length(sc) > 1) sc[oo[2]] else 0
+      if (s1 < min.cand.ratio * s2 || s1 < min.peak.reads) return(NA_integer_)
+      if (!identical(best, typical) && s1 < min.peak * max(stats::median(v), 1)) return(NA_integer_)
       best
     }
-    c_tis <- pick(e$tis[[1]], 0L)
-    c_tts <- pick(e$tts[[1]], -3L)
     new <- NA_integer_; how <- NA_character_
-    if (!is.na(c_tis) && (is.na(c_tts) || c_tts == c_tis)) {
-      new <- c_tis; how <- if (r$periodic) "frame_class_tis_peak" else "tis_peak"
-    } else if (!is.na(c_tts) && is.na(c_tis)) {
-      new <- c_tts; how <- if (r$periodic) "frame_class_tts_peak" else "tts_peak"
-    } else if (!is.na(sib) && sib %in% cand) {
-      new <- sib; how <- "sibling_consensus"
-    } else if (r$periodic && length(cand)) {
-      new <- typical; how <- "frame_class_nearest_typical"
-    } else if (!is.na(lib_consensus)) {
-      new <- lib_consensus; how <- "library_consensus"
+    if (frame.only) {
+      # prokaryotes: frame only, the in-class plausible candidate nearest the detected offset
+      if (r$periodic && length(inner) && (grepl("wrong_frame", r$flags) || grepl("implausible", r$flags))) {
+        new <- nearest(inner, o); how <- "frame_only_nearest"
+      } else {
+        new <- o; how <- "kept_no_evidence"
+      }
     } else {
-      new <- r$detected; how <- "unresolved_kept"
+      c_tis <- pick(e$tis[[1]], 0L)
+      c_tts <- pick(e$tts[[1]], -3L)
+      if (!is.na(c_tis) && !is.na(c_tts) && c_tis == c_tts) {
+        new <- c_tis; how <- if (r$periodic) "frame_class_tis_tts_peak" else "tis_tts_peak"
+      } else if (r$periodic) {
+        near <- if (o < lo || o > hi) inner else inner[abs(inner - o) <= 2L]
+        if (!is.na(c_tis) && is.na(c_tts)) {
+          new <- c_tis; how <- "frame_class_tis_peak"
+        } else if (!(grepl("wrong_frame", r$flags) || grepl("implausible", r$flags))) {
+          new <- o; how <- "kept_no_evidence"                      # in frame and plausible: nothing to fix
+        } else if (!is.na(c_tts) && c_tts %in% near) {
+          new <- c_tts; how <- "frame_class_tts_peak"
+        } else if (!is.na(sib) && sib %in% near) {
+          new <- sib; how <- "sibling_consensus"
+        } else if (length(near)) {
+          new <- nearest(near, ref); how <- "frame_class_nearest_typical"
+        } else {
+          new <- o; how <- "unresolved_kept"
+        }
+      } else {
+        new <- o; how <- "kept_no_evidence"
+      }
     }
     # Frame guard: never accept a new offset that puts fewer P-sites in frame 0 than the detected one
     fr3 <- c(e$f0, e$f1, e$f2)
-    if (new != r$detected && sum(fr3) > 0 &&
-        fr3[(new %% 3L) + 1L] / sum(fr3) < fr3[(r$detected %% 3L) + 1L] / sum(fr3) - 0.02) {
-      new <- r$detected; how <- paste0("kept_frame_guard_", how)
+    if (new != o && sum(fr3) > 0 &&
+        fr3[(new %% 3L) + 1L] / sum(fr3) < fr3[(o %% 3L) + 1L] / sum(fr3) - 0.02) {
+      new <- o; how <- paste0("kept_frame_guard_", how)
     }
-    if (new == r$detected && !grepl("^unresolved_kept|^kept_", how)) how <- paste0("confirmed_", how)
+    if (new == o && !grepl("^unresolved_kept|^kept_", how)) how <- paste0("confirmed_", how)
     log[i, `:=`(final = new, method = how)]
   }
   log[, frame0_final := mapply(function(l, o) {
@@ -389,24 +474,27 @@ shift_mito_frame_table <- function(five, w, len, mt_cds) {
 #' Builds the evidence from the tables detection already computed, adds stop codon
 #' profiles only for the lengths that need them (flagged, or whose TIS peak differs from
 #' the detected offset), corrects flagged lengths and attaches the log as attribute "shift_check".
+#' @param frames data.table(fraction, frame, norm) from shift_cds_frames, default NULL (computed here)
+#' @param frame.only logical, see \code{\link{shift_check}}
+#' @param ... further arguments to \code{\link{shift_check}} (e.g. min.cds.reads, min.peak.reads)
 #' @return offset table (same columns), with attribute shift_check = list(log, evidence)
 #' @keywords internal
 shift_check_library <- function(offset, tis_dt, tab, footprints, cds, tx,
                                 plausible.offsets = shift_plausible_offsets(), verbose = FALSE,
-                                consensus = NULL) {
+                                consensus = NULL, frames = NULL, frame.only = FALSE, ...) {
   cols <- c("fraction", "offsets_start")
-  frames <- shift_cds_frames(footprints, cds, offset$fraction)
+  if (is.null(frames)) frames <- shift_cds_frames(footprints, cds, offset$fraction)
   ev <- shift_evidence(frames, tis_dt, offset$fraction)
-  first <- shift_check(offset[, cols, with = FALSE], ev, plausible.offsets, consensus = consensus)
-  # stop codon profiles only where they can matter: flagged lengths, and lengths whose clear TIS peak points to
-  # another plausible offset that the frame cannot exclude (tis_tts_disagree candidates)
-  lo <- min(plausible.offsets); hi <- max(plausible.offsets)
+  run <- function(ev) shift_check(offset[, cols, with = FALSE], ev, plausible.offsets, consensus = consensus,
+                                  frame.only = frame.only, ...)
+  first <- run(ev)
+  # stop codon profiles only where they can matter: flagged lengths, and lengths whose TIS peak points to
+  # another offset that the frame cannot exclude (tis_tts_disagree candidates)
   need <- first$log[flags != "" | (!is.na(tis_offset) & tis_offset != detected & tis_strength >= 5 &
-                                     tis_offset >= lo & tis_offset <= hi &
                                      (!periodic | (tis_offset %% 3L) == frame_class))]$fraction
-  if (length(need)) {
+  if (length(need) && !frame.only) {
     ev <- shift_evidence_tts(ev, need, footprints, cds, tx)
-    first <- shift_check(offset[, cols, with = FALSE], ev, plausible.offsets, consensus = consensus)
+    first <- run(ev)
   }
   log <- first$log
   res <- copy(offset)
@@ -439,7 +527,7 @@ shift_experiment_checked <- function(df, rfpFiles, path, start, stop, top_tx, mi
                                      minThreeUTR, firstN, min_reads, min_reads_TIS, accepted.lengths,
                                      output_format, heatmap, tx, shift.list, must.be.periodic, txNames,
                                      strict.fft, verbose, check.shifts, plausible.offsets, mito,
-                                     log, BPPARAM) {
+                                     log, BPPARAM, frame.only = FALSE) {
   is_mito <- if (mito) shift_is_mito(df) else rep(FALSE, nrow(df))
   names(is_mito) <- rfpFiles
   export_one <- function(rfp, file, tab) {
@@ -448,7 +536,7 @@ shift_experiment_checked <- function(df, rfpFiles, path, start, stop, top_tx, mi
     pshifts_export(shifted, paste0(path, remove.file_ext(file, basename = TRUE)), df, output_format)
   }
   # Pass 1 (one import per library): detect + check, shift and export
-  detected <- bplapply(rfpFiles, function(file, df, shift.list, is_mito) {
+  detected <- bplapply(rfpFiles, function(file, df, shift.list, is_mito, frame.only) {
     message(file)
     rfp <- fimport(file)
     shifts <- shift.list[file][[1]]
@@ -469,11 +557,11 @@ shift_experiment_checked <- function(df, rfpFiles, path, start, stop, top_tx, mi
                          min_reads_TIS = min_reads_TIS, accepted.lengths = accepted.lengths,
                          heatmap = heatmap, tx = tx, must.be.periodic = must.be.periodic,
                          strict.fft = strict.fft, verbose = verbose, check.shifts = check.shifts,
-                         plausible.offsets = plausible.offsets)
+                         plausible.offsets = plausible.offsets, frame.only = frame.only)
     }
     export_one(rfp, file, shifts)
     shifts
-  }, df = df, shift.list = shift.list, is_mito = is_mito, BPPARAM = BPPARAM)
+  }, df = df, shift.list = shift.list, is_mito = is_mito, frame.only = frame.only, BPPARAM = BPPARAM)
   names(detected) <- rfpFiles
   checks <- lapply(detected, function(x) attr(x, "shift_check"))
   # Sibling consensus: lengths that fell back to a consensus inside their library are re-decided with the
@@ -481,7 +569,7 @@ shift_experiment_checked <- function(df, rfpFiles, path, start, stop, top_tx, mi
   # libraries whose offsets change this way are shifted again.
   logs <- lapply(seq_along(checks), function(i)
     if (is.null(checks[[i]]) || isTRUE(checks[[i]]$mito)) NULL else checks[[i]]$log)
-  fallback <- c("frame_class_nearest_typical", "library_consensus", "unresolved_kept")
+  fallback <- c("frame_class_nearest_typical", "unresolved_kept")
   redo <- integer()
   for (i in seq_along(logs)) {
     lg <- logs[[i]]
@@ -489,10 +577,11 @@ shift_experiment_checked <- function(df, rfpFiles, path, start, stop, top_tx, mi
     cons <- shift_sibling_consensus(logs, i)
     if (is.null(cons)) next
     ch <- shift_check(lg[, .(fraction, offsets_start = detected)], checks[[i]]$evidence, plausible.offsets,
-                      consensus = cons)
+                      consensus = cons, frame.only = frame.only)
     upd <- ch$log$fraction[sub("^confirmed_", "", ch$log$method) == "sibling_consensus" &
                              !(sub("^confirmed_", "", lg$method) %in% c("tis_peak", "tts_peak", "frame_class_tis_peak",
-                                                                        "frame_class_tts_peak", "detected"))]
+                                                                        "frame_class_tts_peak", "tis_tts_peak",
+                                                                        "frame_class_tis_tts_peak", "detected"))]
     if (!length(upd)) next
     new <- ch$log$final[match(upd, ch$log$fraction)]
     old <- lg$final[match(upd, lg$fraction)]

@@ -30,7 +30,8 @@ shift_experiment_checked(
   plausible.offsets,
   mito,
   log,
-  BPPARAM
+  BPPARAM,
+  frame.only = FALSE
 )
 }
 \value{

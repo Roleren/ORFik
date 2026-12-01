@@ -122,6 +122,10 @@ about 7-30x faster and 10-20x less memory. The old function is unchanged.
 The fast path is used when \code{footprints} is a single path to an unshifted .ofst file, \code{start = TRUE},
 \code{stop = FALSE}, \code{firstN = 150}, \code{heatmap = FALSE} and \code{verbose = FALSE}. In all other cases
 the call is forwarded to \code{detectRibosomeShifts} (same arguments), so it is a drop-in replacement.
+Since ORFik 1.29.23 the frame class of the change point comes from the CDS (fast path: transcript
+normalised 5' ends at CDS positions 18..149 of the periodicity window; detectRibosomeShifts: whole CDS
+bodies), so the two can differ for weakly periodic lengths. The fast path does not run the mis-shift
+check (\code{check.shifts}); the forwarded call does.
 The per-organism transcript index is cached in \code{cache_dir} (keyed by txdb file, mtime, size and parameters).
 }
 \examples{

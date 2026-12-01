@@ -12,8 +12,12 @@ shift_check(
   min.frame = 0.4,
   min.frame.ratio = 1.25,
   min.peak = 5,
-  min.cds.reads = 200,
-  min.cand.ratio = 1.5
+  min.cds.reads = 20000,
+  min.cand.ratio = 1.5,
+  min.peak.reads = 20,
+  candidate.offsets = c(-18L, -6L),
+  frame.only = FALSE,
+  min.cds.reads.strong = 2000
 )
 }
 \arguments{
@@ -32,10 +36,22 @@ offsets per read length, default NULL.}
 
 \item{min.peak}{numeric, default 5, peak / median of the profile for a clear TIS or TTS peak}
 
-\item{min.cds.reads}{numeric, default 200, fewer 5' ends in the CDS body: frame not used}
+\item{min.cds.reads}{numeric, default 20000, fewer 5' ends in the CDS body: no frame call
+(was 200 in ORFik <= 1.29.22), unless the frame is strong (see min.cds.reads.strong)}
 
 \item{min.cand.ratio}{numeric, default 1.5, a TIS / TTS candidate wins when its peak is at least this
 times the next candidate of the same frame class}
+
+\item{min.peak.reads}{numeric, default 20, minimum reads at a peak for it to be clear}
+
+\item{candidate.offsets}{integer(2), default c(-18L, -6L), range of candidate offsets for a correction
+(extended to cover plausible.offsets)}
+
+\item{frame.only}{logical, default FALSE. TRUE (prokaryotes, see \code{\link{shift_is_prokaryote}}):
+frame-only correction, no codon choice from 5' end peaks.}
+
+\item{min.cds.reads.strong}{numeric, default 2000, a strong frame (dominant share >= 0.5 and >= 2 times
+the second) is called from this many CDS body 5' ends}
 }
 \value{
 a list: shifts (corrected, same columns as input) and log (one row per length)
@@ -44,16 +60,29 @@ a list: shifts (corrected, same columns as input) and log (one row per length)
 For every read length, the detected offset is compared with the evidence from
 \code{\link{shift_evidence}}. A length is flagged when\cr
 - implausible: the offset is outside \code{plausible.offsets},\cr
-- wrong_frame: the length is periodic in the CDS (max frame share >= \code{min.frame}
-and >= \code{min.frame.ratio} times the second) and the offset puts the P-sites out of frame 0,\cr
+- wrong_frame: the length is periodic in the CDS (at least \code{min.cds.reads} 5' ends in the CDS body,
+max frame share >= \code{min.frame} and >= \code{min.frame.ratio} times the second; or a strong frame,
+share >= 0.5 and >= 2 times the second, from \code{min.cds.reads.strong} 5' ends) and the offset puts
+the P-sites out of frame 0,\cr
 - tis_tts_disagree: clear start (TIS) and stop (TTS) 5' end peaks agree on another offset
-in the same frame (the TIS P-site peak is not at 0),\cr
+(in the frame class when periodic; not tested with \code{frame.only}),\cr
 - low_contrast: no clear TIS peak and no CDS periodicity, i.e. nothing supports the offset.\cr
-A flagged length gets a new offset from the candidates in the plausible range that lie in the
-residue class of the CDS frame (frame constraint: 5' ends in CDS frame class f need offset o with
-o \%\% 3 == f). In this order: the candidate with the clearly highest TIS 5' end peak (not contradicted
-by the TTS peak), the TTS peak candidate, the sibling (study) consensus for that length, the candidate
-closest to the typical offset (sibling / library consensus, else -12), or the library consensus.
-If the new offset equals the detected one the length is kept (logged as confirmed).
+A peak is clear when it is >= \code{min.peak} times the profile median and has >= \code{min.peak.reads} reads.\cr
+Flagged lengths are only changed with evidence for the new offset (since ORFik 1.29.23):\cr
+- candidates are \code{candidate.offsets} (default -18..-6, always covering the plausible range),
+restricted to the CDS frame class when periodic; a candidate outside \code{plausible.offsets} can only be
+chosen by a clear peak,\cr
+- TIS and TTS peaks agreeing on a candidate: that candidate (periodic or not),\cr
+- periodic lengths: a clear TIS peak not contradicted by the TTS peak; otherwise a frame-only fix: the
+in-class plausible candidate within 2 nt of the detected offset (any in-class plausible candidate when the
+detected offset is implausible) chosen by the TTS peak, the sibling (study) consensus or the typical offset,\cr
+- not periodic and no agreeing peaks (e.g. low_contrast, low depth): kept ("kept_no_evidence"),\cr
+- \code{frame.only = TRUE} (prokaryotes: 5' end start codon peaks do not identify the codon): only the
+frame is corrected, to the in-class plausible candidate nearest the detected offset.\cr
+A frame guard keeps the detected offset when the new one lowers frame 0 by more than 2 points.
+If the new offset equals the detected one the length is kept (logged as confirmed).\cr
+The check works per library and mapper branch. Callers with several mapper branches of one library
+(all / unique mappers) should decide once and reuse the table for the other branch
+(massiveNGSpipe copies the all-mapper offsets to the unique-mapper branch).
 }
 \keyword{internal}

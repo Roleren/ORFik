@@ -74,6 +74,7 @@ Other pshifting:
 \code{\link{detectRibosomeShifts}()},
 \code{\link{shiftFootprintsByExperiment}()},
 \code{\link{shiftPlots}()},
+\code{\link{shift_is_prokaryote}()},
 \code{\link{shift_plausible_offsets}()},
 \code{\link{shifts_load}()},
 \code{\link{shifts_save}()}

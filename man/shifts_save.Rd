@@ -45,6 +45,7 @@ Other pshifting:
 \code{\link{shiftFootprints}()},
 \code{\link{shiftFootprintsByExperiment}()},
 \code{\link{shiftPlots}()},
+\code{\link{shift_is_prokaryote}()},
 \code{\link{shift_plausible_offsets}()},
 \code{\link{shifts_load}()}
 }

@@ -1,3 +1,50 @@
+ORFik 1.29.23
+=============
+
+P-site offsets: frame class from the CDS body, evidence-only check (behaviour change)
+-------------------------------------------------------------------------------------
+
+    o detectRibosomeShifts(): the start codon change point now searches only
+      offsets in the frame class of the 5' ends in the CDS bodies (CDS
+      positions 18 .. width - 30, new argument cds.frame = TRUE). Before, the
+      class came from the 40 nt start codon window (-30..9), which is mostly
+      5' UTR and initiation peak; in a 262 library review this window's class
+      differed from the CDS body in 83% of the out-of-frame offsets. Lengths
+      with < 200 CDS reads or no dominant class keep the window class.
+    o changePointAnalysis(frame =): up and downstream windows use the same
+      frame class, only a rise counts (a drop at the edge of the range was
+      chosen as easily as a rise and gave junk offsets such as -17 / -8), the
+      split range is -15..-9 (the check can still choose -18..-6 with a clear peak) and the penalty is centered on the typical offset
+      of the class (-12 / -11 / -13). Always returns an integer.
+    o shift_check() / shift_check_library() (check.shifts = TRUE):
+      - low_contrast and other lengths without evidence are never rewritten
+        (no library / sibling consensus guesses, no lone noise peaks);
+      - a clear peak needs >= 20 reads (min.peak.reads);
+      - frame calls need >= 20,000 CDS reads (min.cds.reads, was 200), or a
+        strong frame (share >= 0.5, >= 2x the second) from 2,000 reads;
+      - candidates are -18..-6 (candidate.offsets), separate from the
+        plausible range -15..-9; a candidate outside it needs a clear peak;
+      - larger (codon) moves need a clear TIS peak or agreeing TIS and TTS
+        peaks, frame fixes otherwise move at most 2 nt;
+      - frame.only = TRUE (default for prokaryotes in
+        shiftFootprintsByExperiment(), new shift_is_prokaryote()) only
+        corrects the frame: 5' end start codon peaks do not identify the codon
+        in MNase libraries.
+      The check is per library and mapper branch; callers with two branches
+      should decide once and reuse the table (massiveNGSpipe copies the
+      all-mapper offsets to the unique branch).
+    o detectRibosomeShifts_new(): fast path takes the frame class from CDS
+      positions 18..149 of its periodicity window.
+    o Validation: offsets re-detected on 244 libraries / 126 studies of the
+      2026-12-01 review set (unique mappers, 2,170 library x length) and
+      compared with independent CDS-body frame and start+stop codon peaks.
+      Eukaryotes (1,306 lengths), 1.29.22 -> 1.29.23 change point: offset in
+      the CDS frame class 70.6% -> 100% (749 periodic), codon confirmed
+      76.6% -> 93.0% (256), junk offsets (-18..-16, -8..-2) 96 -> 0. With the
+      check: frame 100% -> 100%, codon 93.8% -> 94.1%, junk 3 -> 0; no control
+      length moved out of frame. Prokaryotes (864): frame 44.3% -> 100%
+      (537 periodic), junk 208 -> 0 (codon not testable from 5' ends).
+
 ORFik 1.29.22
 =============
 

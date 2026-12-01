@@ -30,7 +30,8 @@ shiftFootprintsByExperiment(
   verbose = FALSE,
   check.shifts = TRUE,
   plausible.offsets = shift_plausible_offsets(organism(df)),
-  mito = check.shifts
+  mito = check.shifts,
+  frame.only = shift_is_prokaryote(organism(df))
 )
 }
 \arguments{
@@ -146,6 +147,10 @@ the frame of 5' ends on mitochondrial CDSs (11..13 nt) instead of the nuclear st
 With check.shifts or mito, detection and shifting run as two passes: lengths of a library
 without own evidence fall back to the sibling (study) consensus for that length, and all
 decisions are written to out.dir/shift_check.csv.}
+
+\item{frame.only}{logical, default \code{shift_is_prokaryote(organism(df))}. Frame-only correction
+in the check (no codon choice from 5' end start codon peaks, which do not identify the codon in
+MNase prokaryote libraries), see \code{\link{shift_check}}.}
 }
 \value{
 NULL (Objects are saved to out.dir/pshited/"name_pshifted.ofst",
@@ -190,6 +195,7 @@ Other pshifting:
 \code{\link{detectRibosomeShifts}()},
 \code{\link{shiftFootprints}()},
 \code{\link{shiftPlots}()},
+\code{\link{shift_is_prokaryote}()},
 \code{\link{shift_plausible_offsets}()},
 \code{\link{shifts_load}()},
 \code{\link{shifts_save}()}

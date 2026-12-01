@@ -8,10 +8,11 @@ changePointAnalysis(
   x,
   feature = "start",
   max.pos = 40L,
-  interval = seq.int(14L, 24L),
+  interval = seq.int(15L, 23L),
   center.pos = 12,
   info = NULL,
-  verbose = FALSE
+  verbose = FALSE,
+  frame = NULL
 )
 }
 \arguments{
@@ -24,26 +25,41 @@ from -30 to 29 in p-shifting}
 \item{max.pos}{integer, default 40L, subset x to go from index 1 to max.pos,
 if tail is not relevant.}
 
-\item{interval}{integer vector , default seq.int(14L, 24L).
-The possible shift locations, default
-Seperation points for upstream and downstream windows.
-That is (+/- 5 from -12) position.}
+\item{interval}{integer vector, default seq.int(15L, 23L) (positions -16 to -8).
+Indices of x (split points between the upstream and downstream windows) that are
+tested; only those in the frame class are used.}
 
-\item{center.pos}{integer, default 12. Centering position for likely p-site.
-A first qualified guess to save time. 12 means 12 bases before TIS.}
+\item{center.pos}{integer, default 12. Typical offset (12 means 12 bases before TIS);
+the penalty is centered on the member of the frame class closest to it.}
 
 \item{info}{specify read length if wanted for verbose output.}
 
 \item{verbose}{logical, default FALSE. Report details of change point analysis.}
+
+\item{frame}{integer (0, 1 or 2) or NULL (default). Frame class of 5' ends in the CDS body
+(5' end position relative to the TIS modulo 3; the class the P-sites must land in frame 0 from).
+NULL: estimated from the TIS window (legacy, not recommended).}
 }
 \value{
 a single numeric offset, -12 would mean p-site is 12 bases upstream
 }
 \description{
-Creates sliding windows of transcript normalized counts per position
-and check which window has most in upstream window vs downstream window.
-Pick the position with highest absolute value maximum of the window difference.
-Checks windows with split sites between positions -17 to -7, where 0 is TIS.
+Creates sliding windows of counts per position around the start codon (TIS)
+and finds the split point with the largest rise from the upstream window to the
+downstream window: initiating ribosomes have the start codon in the P-site, so the
+5' ends pile up at the P-site offset and the profile rises there.
+Only split sites in one frame class (5' end position modulo 3, 0 = TIS) are tested,
+since the offset decides which 5' ends land in frame 0 of the CDS.\cr
+The frame class should come from the CDS body (argument \code{frame}, as
+\code{\link{detectRibosomeShifts}} does since ORFik 1.29.23). Without it (frame = NULL)
+the dominant class of the first \code{max.pos} positions of x is used. That window is
+mostly 5' UTR and the initiation peak, so its class often differs from the CDS body
+(wrong-frame offsets in ORFik <= 1.29.22).\cr
+Split sites are positions -16 to -8 (default interval), where 0 is TIS.
+Up and downstream windows contain only positions of the same frame class, and only a
+rise counts (a drop in the profile is never chosen). A penalty for distance to the
+typical offset of the class (-12, -11 or -13) breaks near ties. If no split site gives
+a rise, the typical offset of the class is returned.
 Normally you expect the shift around -12 for Ribo-seq, in TCP-seq / RCP-seq
 it is usually a bit higher, usually because of cross-linking variations.
 }
@@ -59,6 +75,7 @@ Other pshifting:
 \code{\link{shiftFootprints}()},
 \code{\link{shiftFootprintsByExperiment}()},
 \code{\link{shiftPlots}()},
+\code{\link{shift_is_prokaryote}()},
 \code{\link{shift_plausible_offsets}()},
 \code{\link{shifts_load}()},
 \code{\link{shifts_save}()}

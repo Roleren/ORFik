@@ -13,8 +13,18 @@ shift_check_library(
   tx,
   plausible.offsets = shift_plausible_offsets(),
   verbose = FALSE,
-  consensus = NULL
+  consensus = NULL,
+  frames = NULL,
+  frame.only = FALSE,
+  ...
 )
+}
+\arguments{
+\item{frames}{data.table(fraction, frame, norm) from shift_cds_frames, default NULL (computed here)}
+
+\item{frame.only}{logical, see \code{\link{shift_check}}}
+
+\item{...}{further arguments to \code{\link{shift_check}} (e.g. min.cds.reads, min.peak.reads)}
 }
 \value{
 offset table (same columns), with attribute shift_check = list(log, evidence)

@@ -100,25 +100,22 @@ psr_is_periodic <- function(x, strict.fft = TRUE) {
   (p > 2.9) & (p < 3.1)
 }
 
-psr_change_point <- function(x, max.pos = 40L, interval = seq.int(14L, 24L), center.pos = 12) {
-  meta <- x[seq.int(max.pos)]
-  pos <- -(length(x) / 2):(length(x) / 2 - 1)
-  frames <- rep(c(0, 1, 2), 20)[seq.int(max.pos)]
-  max.frame <- which.max(c(sum(meta[frames == 0]), sum(meta[frames == 1]), sum(meta[frames == 2]))) - 1
-  interval <- interval[c(0, 1, 2) %% 3 == max.frame] - (pos[interval[1]] %% 3)
-  means <- numeric(0)
-  for (j in interval) {
-    downstream <- mean(meta[seq.int(j, max.pos, by = 3)])
-    upstream <- mean(meta[seq.int(1, j - 1, by = 3)])
-    means <- c(means, downstream - upstream)
-  }
-  center.pos <- c(center.pos, center.pos - 1, center.pos + 2)[max.frame + 1]
-  scaled <- means / (abs(pos[interval] + center.pos) + 1)^0.25
-  pos[interval[which.max(abs(scaled))]]
+psr_change_point <- function(x, frame = NULL) {
+  # same change point as detectRibosomeShifts (changePointAnalysis, frame class from the CDS)
+  changePointAnalysis(x, frame = frame)
+}
+
+# frame class of 5' ends from the transcript normalised first 150 nt of the CDS (positions 18..149)
+psr_frame_class <- function(xl, min.ratio = 1.1) {
+  v <- xl[19:150]
+  f <- c(sum(v[seq(1, length(v), 3)]), sum(v[seq(2, length(v), 3)]), sum(v[seq(3, length(v), 3)]))  # classes 0, 1, 2
+  srt <- sort(f, decreasing = TRUE)
+  if (sum(f) <= 0 || srt[1] < min.ratio * srt[2]) return(NA_integer_)
+  as.integer(which.max(f) - 1L)
 }
 
 psr_detect <- function(cnt, top_tx = 10L, min_reads = 1000, min_reads_TIS = 50, accepted.lengths = cnt$lengths,
-                       must.be.periodic = TRUE, strict.fft = TRUE, verbose = FALSE) {
+                       must.be.periodic = TRUE, strict.fft = TRUE, verbose = FALSE, cds.frame = TRUE) {
   tot <- cnt$size_total
   szs <- which(tot > 0) - 1L
   tab <- data.table::data.table(size = szs, counts = tot[szs + 1L])
@@ -156,7 +153,10 @@ psr_detect <- function(cnt, top_tx = 10L, min_reads = 1000, min_reads_TIS = 50, 
   for (l in valid) {
     jj <- sel & sz == l
     sc <- if (any(jj)) colSums(W[jj, tiscols, drop = FALSE]) else rep(0, 60)
-    if (sum(sc) > min_reads_TIS) out[[as.character(l)]] <- psr_change_point(sc)
+    if (sum(sc) > min_reads_TIS) {
+      cls <- if (cds.frame && !is.null(x_by_len[[as.character(l)]])) psr_frame_class(x_by_len[[as.character(l)]]) else NULL
+      out[[as.character(l)]] <- psr_change_point(sc, frame = cls)
+    }
   }
   if (length(out) == 0) stop(paste("Library contained no periodic or accepted read-lengths,", "reason: Not enough reads in TIS region.", "check your library. Are you using the correct genome?", "Is this Ribo-seq?"))
   res <- data.table::data.table(fraction = as.integer(names(out)), offsets_start = unlist(out, use.names = FALSE))
@@ -178,6 +178,10 @@ psr_detect_ofst <- function(ofst, index, accepted.lengths = c(20L, 21L, 25:33), 
 #' The fast path is used when \code{footprints} is a single path to an unshifted .ofst file, \code{start = TRUE},
 #' \code{stop = FALSE}, \code{firstN = 150}, \code{heatmap = FALSE} and \code{verbose = FALSE}. In all other cases
 #' the call is forwarded to \code{detectRibosomeShifts} (same arguments), so it is a drop-in replacement.
+#' Since ORFik 1.29.23 the frame class of the change point comes from the CDS (fast path: transcript
+#' normalised 5' ends at CDS positions 18..149 of the periodicity window; detectRibosomeShifts: whole CDS
+#' bodies), so the two can differ for weakly periodic lengths. The fast path does not run the mis-shift
+#' check (\code{check.shifts}); the forwarded call does.
 #' The per-organism transcript index is cached in \code{cache_dir} (keyed by txdb file, mtime, size and parameters).
 #' @inheritParams detectRibosomeShifts
 #' @param cache_dir directory for the cached transcript index, default

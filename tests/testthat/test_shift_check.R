@@ -29,7 +29,7 @@ test_that("frame constraint: an out-of-frame offset is moved to the in-class TIS
     r <- chk(c(`27` = -12, `28` = det), ev)
     expect_match(r$log[fraction == 28]$flags, "wrong_frame")
     expect_equal(r$shifts[fraction == 28]$offsets_start, true)
-    expect_equal(r$log[fraction == 28]$method, "frame_class_tis_peak")
+    expect_match(r$log[fraction == 28]$method, "^frame_class_tis")
   }
 })
 
@@ -69,16 +69,75 @@ test_that("TIS and TTS peaks agreeing on another codon flag a non-periodic lengt
   expect_equal(r$shifts$offsets_start, -13L)
 })
 
-test_that("TTS contradicting the TIS peak falls back, low contrast uses consensus", {
+test_that("low contrast: never rewritten without evidence (not by library or sibling consensus)", {
   ev <- rbindlist(list(syn_ev(28, -12), syn_ev(29, -12), syn_ev(21, -12, tis = 0, tts = 0, frame = 0.34)))
   r <- chk(c(`28` = -12, `29` = -12, `21` = -16), ev)
   expect_match(r$log[fraction == 21]$flags, "low_contrast")
-  expect_equal(r$shifts[fraction == 21]$offsets_start, -12L)
-  expect_equal(r$log[fraction == 21]$method, "library_consensus")
-  # sibling (study) consensus wins over the library consensus
+  expect_equal(r$shifts[fraction == 21]$offsets_start, -16L)
+  expect_equal(r$log[fraction == 21]$method, "kept_no_evidence")
   r <- chk(c(`28` = -12, `29` = -12, `21` = -16), ev, consensus = c(`21` = -11L))
-  expect_equal(r$shifts[fraction == 21]$offsets_start, -11L)
-  expect_equal(r$log[fraction == 21]$method, "sibling_consensus")
+  expect_equal(r$shifts[fraction == 21]$offsets_start, -16L)
+  # a noise TIS peak alone (no TTS, not periodic) is no evidence either
+  ev2 <- syn_ev(21, -12, tis = 0, tts = 0, frame = 0.34); ev2$tis[[1]][-14 + 31] <- 200
+  r <- chk(c(`21` = -12), ev2)
+  expect_equal(r$shifts$offsets_start, -12L)
+  # sibling consensus picks the codon of a periodic wrong-frame length within 2 nt
+  ev3 <- rbindlist(list(syn_ev(28, -12), syn_ev(29, -12), syn_ev(30, -11, tis = 0, tts = 0)))
+  r <- chk(c(`28` = -12, `29` = -12, `30` = -12), ev3, consensus = c(`30` = -14L))
+  expect_equal(r$shifts[fraction == 30]$offsets_start, -14L)
+  expect_equal(r$log[fraction == 30]$method, "sibling_consensus")
+})
+
+test_that("low-count lengths: no frame call below min.cds.reads, no clear peak below min.peak.reads", {
+  # wrong class by 1 nt, but only 5,000 CDS reads and an 8 read TIS peak: kept
+  ev <- syn_ev(26, -11, reads = 5000, tis = 8, tts = 8, frame = 0.45)
+  r <- chk(c(`26` = -12), ev)
+  expect_false(r$log$periodic)
+  expect_equal(r$shifts$offsets_start, -12L)
+  expect_false(r$log$changed)
+  # same with depth: corrected
+  r <- chk(c(`26` = -12), syn_ev(26, -11, reads = 50000))
+  expect_equal(r$shifts$offsets_start, -11L)
+  # a strong frame (>= 0.5, >= 2x the second) is called from 2,000 reads
+  r <- chk(c(`26` = -12), syn_ev(26, -11, reads = 5000, frame = 0.7, tis = 0, tts = 0))
+  expect_true(r$log$periodic)
+  expect_equal(r$shifts$offsets_start, -11L)
+  # the depth gate is a parameter
+  r <- chk(c(`26` = -12), ev, min.cds.reads = 1000)
+  expect_true(r$log$periodic)
+  expect_equal(r$shifts$offsets_start, -11L)
+})
+
+test_that("true offset outside the plausible range is chosen only with a clear peak", {
+  # true -17 (class 1), detected -12 (class 0): clear TIS and TTS peaks at -17 -> -17
+  ev <- syn_ev(33, -17, tis = 40, tts = 40)
+  r <- chk(c(`33` = -12), ev)
+  expect_match(r$log$flags, "wrong_frame")
+  expect_equal(r$shifts$offsets_start, -17L)
+  # no clear peak: frame-only fix inside the plausible range, within 2 nt (-11)
+  r <- chk(c(`33` = -12), syn_ev(33, -17, tis = 0, tts = 0))
+  expect_equal(r$shifts$offsets_start, -11L)
+  expect_equal(r$log$method, "frame_class_nearest_typical")
+  # the candidate range is a parameter
+  r <- chk(c(`33` = -12), ev, candidate.offsets = c(-15L, -9L))
+  expect_true(r$shifts$offsets_start %in% c(-14L, -11L))
+})
+
+test_that("prokaryotes: frame-only correction, no codon choice from 5' end peaks", {
+  ev <- syn_ev(28, -17, tis = 60, tts = 60)                 # clear peaks at -17 (class 1)
+  pl <- shift_plausible_offsets("Escherichia coli")
+  r <- chk(c(`28` = -12), ev, plausible.offsets = pl, frame.only = TRUE)
+  expect_equal(r$shifts$offsets_start, -11L)               # nearest in-class offset, not the TIS peak
+  expect_equal(r$log$method, "frame_only_nearest")
+  r <- chk(c(`28` = -12), ev, plausible.offsets = pl, frame.only = FALSE)
+  expect_equal(r$shifts$offsets_start, -17L)
+  # in frame: never moved to another codon, even with agreeing peaks
+  r <- chk(c(`28` = -14), ev, plausible.offsets = pl, frame.only = TRUE)
+  expect_equal(r$shifts$offsets_start, -14L)
+  expect_false(grepl("tis_tts_disagree", r$log$flags))
+  # not periodic: kept
+  r <- chk(c(`28` = -12), syn_ev(28, -17, frame = 0.34), plausible.offsets = pl, frame.only = TRUE)
+  expect_equal(r$shifts$offsets_start, -12L)
 })
 
 test_that("frame guard: a correction never lowers frame 0", {
@@ -87,16 +146,20 @@ test_that("frame guard: a correction never lowers frame 0", {
   ev[fraction == 21, tts := list(list(replace(rep(1, 33), -15 + 31, 40)))]
   r <- chk(c(`28` = -12, `29` = -12, `21` = -11), ev)
   expect_equal(r$shifts[fraction == 21]$offsets_start, -11L)
-  expect_match(r$log[fraction == 21]$method, "^kept_frame_guard")
+  expect_match(r$log[fraction == 21]$method, "^kept_")
+  # periodic length: a TIS peak in another class can not win against the frame
+  ev <- syn_ev(28, -12, tis = 0, tts = 0)
+  r <- chk(c(`28` = -12), ev)
+  expect_equal(r$shifts$offsets_start, -12L)
 })
 
-test_that("lengths without own evidence follow the frame-corrected library consensus", {
+test_that("periodic lengths are frame corrected, lengths without own evidence are kept", {
   # every periodic length is one class off (as after a realign that moved 5' ends by 1 nt)
   ev <- rbindlist(list(syn_ev(28, -11, tis = 0, tts = 0), syn_ev(29, -11, tis = 0, tts = 0),
                        syn_ev(30, -11, frame = 0.36, tis = 0, tts = 0)))
   r <- chk(c(`28` = -12, `29` = -12, `30` = -12), ev)
-  expect_equal(r$shifts$offsets_start, c(-11L, -11L, -11L))
-  expect_equal(r$log[fraction == 30]$method, "library_consensus")
+  expect_equal(r$shifts$offsets_start, c(-11L, -11L, -12L))
+  expect_equal(r$log[fraction == 30]$method, "kept_no_evidence")
 })
 
 test_that("sibling consensus is the most common unflagged offset of the other libraries", {
@@ -144,7 +207,8 @@ test_that("real failure cases (saved evidence) are corrected", {
   r <- ORFik:::shift_check(x$detected, x$evidence)
   expect_true(all(r$log$frame0_final >= r$log$frame0_detected))
   expect_equal(r$shifts[fraction %in% c(26, 29, 32)]$offsets_start, c(-11L, -11L, -11L))
-  expect_true(sum(r$log$changed) >= 9)
+  # weakly periodic lengths without a clear peak are no longer moved by the library consensus (1.29.23)
+  expect_true(all(r$log[!(fraction %in% c(26, 29, 32))]$changed == FALSE))
   # PRJNA924679 SRR27474969 MitoIP: mito frame table gives the pipeline's mito offsets
   m <- readRDS(file.path(dir, "PRJNA924679_mito.rds"))
   expect_true(all(ORFik:::shift_is_mito(data.frame(fraction = m$fraction)) == m$is_mito))
