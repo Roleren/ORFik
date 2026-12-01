@@ -1,3 +1,22 @@
+ORFik 1.29.24
+=============
+
+Fast list.experiments()
+-----------------------
+
+    o list.experiments(): all experiment files are parsed together, and a
+      per-directory cache (<dir>/.ORFik_cache/list_experiments.qs2, keyed on
+      file size + mtime) makes repeated calls fast (2762 experiments: 4.9 s
+      to 0.05 s warm). Switch off with
+      options(ORFik.list.experiments.cache = FALSE). A read-only directory or
+      a broken cache is silently not used.
+    o list.experiments(validate = TRUE): validates the library tables
+      directly instead of building experiment objects (about 40 s to 2 s);
+      errors now carry the plain read.experiment() message, BPPARAM is no
+      longer used.
+    o New `$` method for experiment (direct list access, ~100x faster),
+      which also speeds up read.experiment(validate = TRUE).
+
 ORFik 1.29.23
 =============
 
