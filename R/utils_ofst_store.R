@@ -417,9 +417,9 @@ ofst_store_replace <- function(store, paths, libs = sub("\\.ofst$", "", basename
 .ofst_store_update <- function(store, add_paths, add_libs, remove_libs, workers = NULL, verbose = TRUE) {
   store <- .ofst_store_path(store)
   t0 <- Sys.time()
-  m <- ofst_store_manifest(store)
-  unlock <- .ofst_store_lock(store)
+  unlock <- .ofst_store_lock(store)   # lock first: a manifest read before the lock may be replaced by another writer
   on.exit(unlock(), add = TRUE)
+  m <- ofst_store_manifest(store)
   workers <- .ofst_store_workers(workers)
   live <- m$libs[state == "live"]
   if (length(add_paths) != length(add_libs) || anyDuplicated(add_libs) || anyNA(add_libs) || any(!nzchar(add_libs)))
@@ -1122,7 +1122,8 @@ ofst_store_export_all <- function(store, out_file = NULL, libs = NULL, workers =
     if (fold && any(vapply(m$parts$part, function(p) .ofst_store_has_delta(m, p), logical(1)))) {
       # folding first is cheaper than applying the deltas in both export passes
       unlock <- .ofst_store_lock(store)
-      m <- tryCatch(.ofst_store_fold_all(store, m, .ofst_store_workers(workers), verbose), finally = unlock())
+      m <- tryCatch(.ofst_store_fold_all(store, ofst_store_manifest(store), .ofst_store_workers(workers), verbose),
+                    finally = unlock())   # re-read under the lock
     }
     if (!is.null(libs)) {
       bad <- setdiff(libs, m$libs[state == "live"]$lib)
@@ -1206,9 +1207,9 @@ ofst_store_verify <- function(store, workers = NULL) {
 #' @export
 ofst_store_compact <- function(store, min_dead_fraction = 0.2, workers = NULL, verbose = TRUE) {
   store <- .ofst_store_path(store)
-  m <- ofst_store_manifest(store)
   unlock <- .ofst_store_lock(store)
   on.exit(unlock(), add = TRUE)
+  m <- ofst_store_manifest(store)
   # pending deltas refer to contribution rows that compaction moves or drops: fold them first
   m <- .ofst_store_fold_all(store, m, .ofst_store_workers(workers), verbose)
   stats <- m$libs[!is.na(part), .(live = sum(nnz[state == "live"]), dead = sum(nnz[state != "live"])), by = part]
