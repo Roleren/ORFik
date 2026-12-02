@@ -167,3 +167,39 @@ test_that("te.table works", {
   expect_is(dt, "data.table")
   expect_equal(nrow(dt), 24)
 })
+
+test_that("DE_collapse_technical sums runs of one library", {
+  counts <- countTable(df.rna, "mrna", type = "summarized")
+  unit <- paste(df.rna$condition, df.rna$stage)
+  x <- DE_collapse_technical(df.rna, counts, unit)
+  expect_equal(nrow(x$df), length(unique(unit)))
+  expect_equal(ncol(x$counts), length(unique(unit)))
+  first <- which(!duplicated(unit))[1]
+  same <- which(unit == unit[first])
+  expect_equal(unname(SummarizedExperiment::assay(x$counts)[, 1]),
+               unname(rowSums(SummarizedExperiment::assay(counts)[, same])))
+  expect_identical(DE_collapse_technical(df.rna, counts, NULL)$counts, counts)
+  expect_null(DE_technical_unit(df.rna))
+  # all units distinct: unchanged
+  expect_identical(DE_collapse_technical(df.rna, counts, seq_len(nrow(df.rna)))$counts, counts)
+  expect_error(DE_collapse_technical(df.rna, counts, "a"), "one value per library")
+})
+
+test_that("DEG.analysis gives the same result with technical runs summed as on the summed library", {
+  counts <- countTable(df.rna, "mrna", type = "summarized")
+  # duplicate every library as two runs (split the counts), unit = original library
+  m <- SummarizedExperiment::assay(counts)
+  set.seed(3)
+  half <- matrix(rbinom(length(m), m, 0.5), nrow(m))
+  runs <- cbind(half, m - half)
+  colnames(runs) <- c(paste0(colnames(m), "_r1"), paste0(colnames(m), "_r2"))
+  df2 <- df.rna[c(seq_len(nrow(df.rna)), seq_len(nrow(df.rna))), ]
+  cd <- rbind(SummarizedExperiment::colData(counts), SummarizedExperiment::colData(counts))
+  rownames(cd) <- colnames(runs)
+  se2 <- SummarizedExperiment::SummarizedExperiment(list(counts = runs), colData = cd)
+  unit <- rep(colnames(m), 2)
+  a <- suppressMessages(DEG.analysis(df2, counts = se2, technical.unit = unit, lfcShrinkType = NULL, fitType = "mean"))
+  b <- suppressMessages(DEG.analysis(df.rna, counts = counts, technical.unit = NULL, lfcShrinkType = NULL, fitType = "mean"))
+  expect_equal(a$LFC, b$LFC)
+  expect_equal(a$padj, b$padj)
+})

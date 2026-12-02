@@ -23,6 +23,10 @@
 #' Assign a subset if you don't want to analyze all genes.
 #' It is recommended to not subset, to give DESeq2 data for variance analysis.
 #' @param as.data.table logical, default TRUE. Return as data.table or list of DESeq result objects (FALSE).
+#' @param technical.unit character (one value per library) or a column name of df, default
+#'  \code{DE_technical_unit(df)}: the "Experiment" column (SRA library) when present, else NULL.
+#'  Libraries with the same unit are technical runs of one library and are summed before the
+#'  model (\code{\link{DE_collapse_technical}}). NULL: no collapsing.
 #' @return a data.table with columns:
 #' (contrast variable, gene id, regulation status, log fold changes, p.adjust values, mean counts)
 #' @importFrom data.table fifelse
@@ -41,7 +45,12 @@ DEG.analysis <- function(df, target.contrast = design[1],
                          pairs = combn.pairs(unlist(df[, target.contrast])),
                          as.data.table = TRUE,
                          fitType = c("parametric", "local", "mean", "glmGamPoi"),
-                         lfcShrinkType = "normal") {
+                         lfcShrinkType = "normal",
+                         technical.unit = DE_technical_unit(df)) {
+  # Sum technical runs of one library (see DE_collapse_technical)
+  force(counts)
+  x <- DE_collapse_technical(df, counts, technical.unit)
+  df <- x$df; counts <- x$counts
   # Get DESeq model
   ddsMat_rna <- DEG_model(df, target.contrast, design, p.value,
                           counts, batch.effect, fitType)
@@ -123,6 +132,9 @@ DEG.analysis <- function(df, target.contrast = design[1],
 #' (the numerator of the experiment, usually having a primary role)
 #' @param df.rna a \code{\link{experiment}} of usually RNA-seq.
 #' (the denominator of the experiment, usually having a normalizing function)
+#' @param technical.unit.rfp,technical.unit.rna character (one value per library) or a column
+#'  name, default \code{DE_technical_unit()} of df.rfp / df.rna: technical runs of one library
+#'  (same unit) are summed before the models (\code{\link{DE_collapse_technical}}). NULL: no collapsing.
 #' @param target.contrast a character vector, default \code{design[1]}.
 #' The column in the ORFik experiment that represent the comparison contrasts.
 #' By default: the first design factor of the full experimental design.
@@ -223,7 +235,15 @@ DTEG.analysis <- function(df.rfp, df.rna,
                           complex.categories = FALSE,
                           plot_to_console = TRUE,
                           fitType = c("parametric", "local", "mean", "glmGamPoi"),
-                          lfcShrinkType = "normal") {
+                          lfcShrinkType = "normal",
+                          technical.unit.rfp = DE_technical_unit(df.rfp),
+                          technical.unit.rna = DE_technical_unit(df.rna)) {
+  # Sum technical runs of one library (see DE_collapse_technical)
+  force(RFP_counts); force(RNA_counts)
+  x <- DE_collapse_technical(df.rfp, RFP_counts, technical.unit.rfp)
+  df.rfp <- x$df; RFP_counts <- x$counts
+  x <- DE_collapse_technical(df.rna, RNA_counts, technical.unit.rna)
+  df.rna <- x$df; RNA_counts <- x$counts
   # Input validation
   DTEG_input_validation(df.rfp, df.rna, RFP_counts, RNA_counts, design,
                         target.contrast, p.value)

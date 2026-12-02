@@ -24,7 +24,9 @@ DTEG.analysis(
   complex.categories = FALSE,
   plot_to_console = TRUE,
   fitType = c("parametric", "local", "mean", "glmGamPoi"),
-  lfcShrinkType = "normal"
+  lfcShrinkType = "normal",
+  technical.unit.rfp = DE_technical_unit(df.rfp),
+  technical.unit.rna = DE_technical_unit(df.rna)
 )
 }
 \arguments{
@@ -114,6 +116,10 @@ This avoids the problem of extreme fold changes,
  when counts are low. See \link[DESeq2]{lfcShrink}.
 A note for DTEG.analysis function: The interaction term (TE),
 is not shrunked as this is not counts, but a ratio.}
+
+\item{technical.unit.rfp, technical.unit.rna}{character (one value per library) or a column
+name, default \code{DE_technical_unit()} of df.rfp / df.rna: technical runs of one library
+(same unit) are summed before the models (\code{\link{DE_collapse_technical}}). NULL: no collapsing.}
 }
 \value{
 a data.table with columns:
@@ -227,6 +233,8 @@ design(df.rfp)[1] # Default target contrast
 Other DifferentialExpression: 
 \code{\link{DEG.plot.static}()},
 \code{\link{DEG_model}()},
+\code{\link{DE_collapse_technical}()},
+\code{\link{DE_technical_unit}()},
 \code{\link{DTEG.plot}()},
 \code{\link{te.table}()},
 \code{\link{te_rna.plot}()}

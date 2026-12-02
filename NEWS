@@ -1,3 +1,18 @@
+ORFik 1.29.26
+=============
+
+Technical runs are summed before differential expression
+--------------------------------------------------------
+
+    o New DE_collapse_technical() and DE_technical_unit(): sequencing runs of
+      one library (same "Experiment" / SRA library, or any unit given) are
+      summed into one library before DESeq2. Counting runs as biological
+      replicates underestimates the variance and gives false positives
+      (e.g. PRJNA450369: 1,215 calls with runs as replicates, 0 after summing).
+    o DEG.analysis() gains technical.unit, DTEG.analysis() technical.unit.rfp /
+      technical.unit.rna. Default: the experiment's "Experiment" column when it
+      has one (behaviour change for such experiments), else no collapsing.
+
 ORFik 1.29.25
 =============
 

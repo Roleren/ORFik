@@ -73,6 +73,8 @@ target.contrast <- design(df.rna)[1] # Default target contrast
 \seealso{
 Other DifferentialExpression: 
 \code{\link{DEG.plot.static}()},
+\code{\link{DE_collapse_technical}()},
+\code{\link{DE_technical_unit}()},
 \code{\link{DTEG.analysis}()},
 \code{\link{DTEG.plot}()},
 \code{\link{te.table}()},

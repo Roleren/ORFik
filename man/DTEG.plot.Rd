@@ -82,6 +82,8 @@ df.rna <- df[df$libtype == "RNA",]
 Other DifferentialExpression: 
 \code{\link{DEG.plot.static}()},
 \code{\link{DEG_model}()},
+\code{\link{DE_collapse_technical}()},
+\code{\link{DE_technical_unit}()},
 \code{\link{DTEG.analysis}()},
 \code{\link{te.table}()},
 \code{\link{te_rna.plot}()}

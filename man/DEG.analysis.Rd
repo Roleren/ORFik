@@ -14,7 +14,8 @@ DEG.analysis(
   pairs = combn.pairs(unlist(df[, target.contrast])),
   as.data.table = TRUE,
   fitType = c("parametric", "local", "mean", "glmGamPoi"),
-  lfcShrinkType = "normal"
+  lfcShrinkType = "normal",
+  technical.unit = DE_technical_unit(df)
 )
 }
 \arguments{
@@ -68,6 +69,11 @@ This avoids the problem of extreme fold changes,
  when counts are low. See \link[DESeq2]{lfcShrink}.
 A note for DTEG.analysis function: The interaction term (TE),
 is not shrunked as this is not counts, but a ratio.}
+
+\item{technical.unit}{character (one value per library) or a column name of df, default
+\code{DE_technical_unit(df)}: the "Experiment" column (SRA library) when present, else NULL.
+Libraries with the same unit are technical runs of one library and are summed before the
+model (\code{\link{DE_collapse_technical}}). NULL: no collapsing.}
 }
 \value{
 a data.table with columns:
@@ -107,6 +113,8 @@ dt <- DEG.analysis(df.rna)
 Other DifferentialExpression: 
 \code{\link{DEG.plot.static}()},
 \code{\link{DEG_model}()},
+\code{\link{DE_collapse_technical}()},
+\code{\link{DE_technical_unit}()},
 \code{\link{DTEG.plot}()},
 \code{\link{te.table}()},
 \code{\link{te_rna.plot}()}
