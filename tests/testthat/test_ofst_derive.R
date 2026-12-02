@@ -205,3 +205,52 @@ test_that("count fast path follows countOverlapsW types: double strands, integer
   expect_type(got$dbl, "double"); expect_type(got$int, "integer"); expect_type(got$rev, "integer")
   expect_false(any(vapply(ORFik:::.cov_regions_counts_fast(regions, cov), is.null, logical(1))))
 })
+
+test_that("ofst_derive_experiment with several libraries equals the separate steps (group tracks)", {
+  skip_if_not_installed("rtracklayer")
+  tmpl <- ORFik.template.experiment()
+  rfp <- tmpl[tmpl$libtype == "RFP", ][1:3, ]
+  mk <- function(name) {
+    d <- file.path(tempfile(paste0("derive_multi_", name)), "exp"); dir.create(d, recursive = TRUE)
+    files <- vapply(seq_len(nrow(rfp)), function(i) {
+      x <- fst::read_fst(filepath(rfp[i, ], "default"), as.data.table = TRUE)
+      x <- x[, .(score = sum(score)), keyby = .(seqnames, start, strand, size)]
+      data.table::setkey(x, NULL)
+      f <- file.path(d, paste0("grp", i, ".ofst")); fst::write_fst(x, f); f
+    }, character(1))
+    create.experiment(d, exper = paste0("dm_", name), txdb = tmpl@txdb, fa = tmpl@fafile, libtype = "RFP",
+                      condition = paste0("grp", 1:3), organism = "Homo sapiens", saveDir = d)
+    read.experiment(file.path(d, paste0("dm_", name, ".csv")), output.env = new.env())
+  }
+  a <- mk("a"); b <- mk("b")
+  on.exit(unlink(dirname(libFolder(a)[1]), recursive = TRUE), add = TRUE)
+  on.exit(unlink(dirname(libFolder(b)[1]), recursive = TRUE), add = TRUE)
+  res <- ORFik:::ofst_derive_experiment(a, threads = 1L)
+  expect_false(isFALSE(res)); expect_length(res, 3L)
+  # separate steps on b: point covRle per library, count tables from covRle, bigWig from covRle
+  op <- options(ORFik.ofst_derive = FALSE)
+  fb <- filepath(b, "pshifted"); ob <- libFolder(b)[1]
+  for (d in c("cov_RLE", "cov_RLE_List", "bigwig")) dir.create(file.path(ob, d), showWarnings = FALSE)
+  for (f in fb) {
+    nm <- ORFik:::remove.file_ext(basename(f))
+    stopifnot(ORFik:::.convert_point_ofst_cov(f, file.path(ob, "cov_RLE_List", nm), file.path(ob, "cov_RLE", nm), seqinfo(b), "qs"))
+  }
+  options(op)
+  countTable_regions(b, lib.type = "cov", forceRemake = TRUE, BPPARAM = BiocParallel::SerialParam())
+  oa <- libFolder(a)[1]
+  for (nm in paste0("grp", 1:3)) {
+    for (d in c("cov_RLE", "cov_RLE_List"))
+      expect_equal(read_RDSQS(file.path(oa, d, paste0(nm, ".covqs"))), read_RDSQS(file.path(ob, d, paste0(nm, ".covqs"))),
+                   info = paste(d, nm))
+    cv <- read_RDSQS(file.path(ob, "cov_RLE", paste0(nm, ".covqs")))
+    bw <- rtracklayer::import.bw(file.path(oa, "bigwig", paste0(nm, "_forward.bigWig")))
+    expect_equal(sum(bw$score * width(bw)), sum(as.numeric(sum(f(cv)))), info = nm)
+  }
+  for (region in c("mrna", "leaders", "cds", "trailers")) {
+    ca <- read_RDSQS(file.path(oa, "QC_STATS", paste0("countTable_", region, ".qs")))
+    cb <- read_RDSQS(file.path(ob, "QC_STATS", paste0("countTable_", region, ".qs")))
+    expect_equal(unname(SummarizedExperiment::assay(ca)), unname(SummarizedExperiment::assay(cb)), info = region)
+    expect_equal(colnames(ca), colnames(cb)); expect_equal(SummarizedExperiment::colData(ca), SummarizedExperiment::colData(cb))
+    expect_equal(names(SummarizedExperiment::rowRanges(ca)), names(SummarizedExperiment::rowRanges(cb)))
+  }
+})

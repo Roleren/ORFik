@@ -1,3 +1,15 @@
+ORFik 1.29.25
+=============
+
+One-pass derived formats for several libraries
+----------------------------------------------
+
+    o ofst_derive_experiment() (internal) now takes experiments with several
+      point OFST libraries (group tracks, one library per metadata group):
+      covRleList, covRle and bigWig per library and one count table per region
+      over all libraries, identical to the separate steps. Before, only
+      one-library masters used the one-pass path.
+
 ORFik 1.29.24
 =============
 

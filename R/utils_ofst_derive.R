@@ -265,50 +265,64 @@ ofst_derive <- function(in_file, seq_info, covlist_file = NULL, cov_file = NULL,
   })
 }
 
-#' Derived formats of a one-library experiment (merged master) in one pass
+#' Derived formats of an experiment of point OFST libraries in one pass per library
 #'
 #' Writes the files of convertLibs(type = "covl") / make_point_covrle (cov_RLE_List, cov_RLE),
 #' export.bigWig(<covRle>) (bigwig/<lib>_forward/_reverse.bigWig) and
 #' countTable_regions(df, lib.type = "cov", forceRemake = TRUE) (QC_STATS/countTable_<region>)
-#' with ofst_derive(). Returns FALSE (nothing written) when the library is not sorted point
-#' data or is unstranded RNA; callers then run the separate steps.
-#' @param df an ORFik experiment with one library (pshifted file = the point OFST)
+#' with ofst_derive(), one read per library. Several libraries (group tracks: one library per
+#' metadata group) are derived one after the other and their counts form one table per region,
+#' columns in experiment order, as countTable_regions(). Returns FALSE when a library is not
+#' sorted point data or is unstranded RNA (checked before anything of that library is written);
+#' callers then run the separate steps, which rewrite every file.
+#' @param df an ORFik experiment (pshifted files = the point OFSTs)
 #' @param regions character, count table regions
 #' @param format "qs" or "rds"
-#' @param in_file the point OFST file, default the pshifted file of df
-#' @param out_dir library folder of the outputs, default libFolder(df)
+#' @param in_file the point OFST files, default the pshifted files of df (one per row)
+#' @param out_dir library folder of the outputs, default libFolder(df) (one folder)
 #' @param ... further arguments to ofst_derive (threads, bigwig_threads, ...)
-#' @return FALSE if nothing was written, else invisibly the ofst_derive() result
+#' @return FALSE if not all libraries were derived, else invisibly the ofst_derive() result
+#' (one library) or a list of them
 #' @noRd
 ofst_derive_experiment <- function(df, regions = c("mrna", "leaders", "cds", "trailers"), format = "qs",
                                    in_file = filepath(df, "pshifted"), out_dir = libFolder(df), ...) {
-  if (nrow(df) != 1) return(FALSE)
-  lib_name <- remove.file_ext(basename(in_file))
-  folder <- out_dir
+  if (nrow(df) < 1 || length(in_file) != nrow(df)) return(FALSE)
+  folder <- unique(out_dir)
+  if (length(folder) != 1) return(FALSE)
+  lib_names <- remove.file_ext(basename(in_file))
+  if (anyDuplicated(lib_names)) return(FALSE)
   cov_dir <- file.path(folder, "cov_RLE"); covl_dir <- file.path(folder, "cov_RLE_List")
   bw_dir <- file.path(folder, "bigwig")
-  if (rna_strand_resolve(in_file) == "unstranded") return(FALSE)
+  if (any(vapply(in_file, rna_strand_resolve, character(1)) == "unstranded")) return(FALSE)
   library.names <- bamVarName(df)
   txdb <- loadTxdb(df)
   tx <- lapply(regions, function(region) loadRegion(txdb, region))
   names(tx) <- regions
   for (d in c(cov_dir, covl_dir, bw_dir)) dir.create(d, showWarnings = FALSE)
-  res <- ofst_derive(in_file, seqinfo(df),
-                     covlist_file = file.path(covl_dir, paste0(lib_name, ".cov", format)),
-                     cov_file = file.path(cov_dir, paste0(lib_name, ".cov", format)),
-                     bigwig_file = file.path(bw_dir, lib_name), regions = tx, ...)
-  if (isFALSE(res)) return(FALSE)
+  res_all <- vector("list", nrow(df))
+  for (i in seq_len(nrow(df))) {
+    res <- ofst_derive(in_file[i], seqinfo(df),
+                       covlist_file = file.path(covl_dir, paste0(lib_names[i], ".cov", format)),
+                       cov_file = file.path(cov_dir, paste0(lib_names[i], ".cov", format)),
+                       bigwig_file = file.path(bw_dir, lib_names[i]), regions = tx, ...)
+    if (isFALSE(res)) return(FALSE)
+    res_all[[i]] <- res
+  }
   t0 <- proc.time()[[3]]
   prefix <- pasteDir(file.path(folder, "QC_STATS", "countTable_"))
   for (region in regions) {   # as makeSummarizedExperimentFromBam()
     rawCounts <- data.table(matrix(0, ncol = length(library.names), nrow = length(tx[[region]])))
     colnames(rawCounts) <- library.names
-    rawCounts[, (paste0(library.names)) := res$counts[[region]]]
+    for (i in seq_along(res_all)) rawCounts[, (library.names[i]) := res_all[[i]]$counts[[region]]]
     se <- SummarizedExperimentExp(df, rawCounts, tx[[region]], library.names)
     saveName <- paste0(prefix, region, ".", format)
     if (!dir.exists(dirname(saveName))) dir.create(dirname(saveName), showWarnings = FALSE, recursive = TRUE)
     save_RDSQS(se, file = saveName)
   }
-  res$seconds <- c(res$seconds, count_tables_save = proc.time()[[3]] - t0)
-  invisible(res)
+  if (length(res_all) == 1) {
+    res <- res_all[[1]]
+    res$seconds <- c(res$seconds, count_tables_save = proc.time()[[3]] - t0)
+    return(invisible(res))
+  }
+  invisible(res_all)
 }
