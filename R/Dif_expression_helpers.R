@@ -98,8 +98,9 @@ DEG_model <- function(df,
 #' #pairs <- combn.pairs(unlist(df[, target.contrast]))
 #' #dt <- DEG_model_results(ddsMat_rna, target.contrast, pairs)
 DEG_model_results <- function(ddsMat_rna, target.contrast, pairs,
-                              p.value = 0.05, lfcShrinkType = "normal",
+                              p.value = 0.05, lfcShrinkType = DEG_lfcShrink_default(),
                               as.data.table = TRUE) {
+  lfcShrinkType <- DEG_lfcShrink_check(lfcShrinkType, ddsMat_rna)
   # Do result analysis: per contrast selected
   res <- lapply(pairs, function(contrast_pair) {
     r <- DEG_model_results_contrast(ddsMat_rna, c(target.contrast, contrast_pair),
@@ -115,7 +116,7 @@ DEG_model_results <- function(ddsMat_rna, target.contrast, pairs,
 }
 
 DEG_model_results_contrast <- function(ddsMat, contrast_vec,
-                                       lfcShrinkType = "normal",
+                                       lfcShrinkType = DEG_lfcShrink_default(),
                                        verbose = TRUE,
                                        name = paste("Comparison:", contrast_vec[2], "vs", contrast_vec[3])) {
   stopifnot(length(contrast_vec) == 3 && is.character(contrast_vec))
@@ -126,8 +127,14 @@ DEG_model_results_contrast <- function(ddsMat, contrast_vec,
   # Results
   res <- results(ddsMat, contrast = contrast_vec)
   if (!is.null(lfcShrinkType)) {
-    suppressMessages(res <- lfcShrink(ddsMat, contrast = contrast_vec,
-                                      res = res, type = lfcShrinkType))
+    args <- list(ddsMat, contrast = contrast_vec, res = res,
+                 type = lfcShrinkType)
+    if (lfcShrinkType %in% c("normal", "apeglm") &&
+        DEG_lfcShrink_has_useReplaced()) {
+      # DESeq2 >= 1.55.1: fit on the outlier-replaced counts (issue 136)
+      args$useReplaced <- TRUE
+    }
+    suppressMessages(res <- do.call(lfcShrink, args))
   }
   attr(res, "name") <- name
   return(res)
@@ -273,7 +280,8 @@ DTEG_design <- function(design, target.contrast, batch.effect) {
 
 DTEG_model_results <- function(ddsMat_rna, ddsMat_ribo, ddsMat_te,
                                target.contrast, pairs, p.value = 0.05,
-                               complex.categories, lfcShrinkType = "normal") {
+                               complex.categories, lfcShrinkType = DEG_lfcShrink_default()) {
+  lfcShrinkType <- DEG_lfcShrink_check(lfcShrinkType, ddsMat_rna, ddsMat_ribo)
   # Do result analysis: per contrast selected
   dt_all_pairs <- data.table()
   for(pair in pairs) {
@@ -432,4 +440,66 @@ DTEG_add_regulation_categories <- function(dt, complex.categories) {
   print(table(dt$Regulation))
 
   return(dt)
+}
+
+#' Default LFC shrinkage type of the differential expression functions
+#'
+#' "ashr" if the ashr package is installed, else "normal" (see
+#' \code{\link{DEG_lfcShrink_check}} for why).
+#' @return character, "ashr" or "normal"
+#' @keywords internal
+DEG_lfcShrink_default <- function() {
+  if (requireNamespace("ashr", quietly = TRUE)) "ashr" else "normal"
+}
+
+#' DESeq2 versions with lfcShrink(useReplaced)
+#'
+#' DESeq2 >= 1.55.1 can fit lfcShrink(type = "normal" | "apeglm") on the
+#' outlier-replaced counts (DESeq2 GitHub issue 136).
+#' @param version package_version, the DESeq2 version to check.
+#' @return logical
+#' @keywords internal
+DEG_lfcShrink_has_useReplaced <- function(version = utils::packageVersion("DESeq2")) {
+  version >= "1.55.1"
+}
+
+#' Validate the LFC shrinkage type, warn for DESeq2 issue 136
+#'
+#' DESeq2 GitHub issue 136: when DESeq() replaced outlier counts (a design
+#' group with >= 7 libraries, see minReplicatesForReplace), lfcShrink with
+#' type "normal" or "apeglm" refits the fold changes on the ORIGINAL counts,
+#' while the p-values come from the fit on the replaced counts. Significant
+#' genes can then get a shrunken log2 fold change of the wrong sign.
+#' type "ashr" (only uses the reported LFC and SE) and no shrinkage (NULL)
+#' are not affected. All DESeq2 versions before 1.55.1 are affected, from
+#' 1.55.1 ORFik uses lfcShrink(useReplaced = TRUE).
+#' @param lfcShrinkType character or NULL
+#' @param ... DESeqDataSet objects that will be shrunken
+#' @param version package_version, the DESeq2 version.
+#' @return the shrinkage type to use (character or NULL)
+#' @keywords internal
+DEG_lfcShrink_check <- function(lfcShrinkType, ...,
+                                version = utils::packageVersion("DESeq2")) {
+  if (is.null(lfcShrinkType)) return(NULL)
+  stopifnot(is.character(lfcShrinkType) && length(lfcShrinkType) == 1)
+  if (lfcShrinkType == "ashr" && !requireNamespace("ashr", quietly = TRUE)) {
+    warning("lfcShrinkType = 'ashr' needs the ashr package, ",
+            "install.packages('ashr'). Falling back to 'normal'.",
+            call. = FALSE)
+    lfcShrinkType <- "normal"
+  }
+  if (lfcShrinkType %in% c("normal", "apeglm") &&
+      !DEG_lfcShrink_has_useReplaced(version)) {
+    replaced <- vapply(list(...), function(dds)
+      "replaceCounts" %in% SummarizedExperiment::assayNames(dds), logical(1))
+    if (any(replaced)) {
+      warning("DESeq2 ", as.character(version), " replaced outlier counts ",
+              "(a design group has >= 7 libraries), and lfcShrink(type = '",
+              lfcShrinkType, "') refits LFCs on the original counts: ",
+              "significant genes can get a shrunken LFC of the wrong sign ",
+              "(DESeq2 GitHub issue 136, fixed opt-in in DESeq2 1.55.1). ",
+              "Use lfcShrinkType = 'ashr' or NULL.", call. = FALSE)
+    }
+  }
+  return(lfcShrinkType)
 }

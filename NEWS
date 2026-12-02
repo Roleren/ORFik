@@ -1,3 +1,29 @@
+ORFik 1.29.27
+=============
+
+DEG/DTEG: lfcShrink default "ashr", DESeq2 issue 136 warning (behaviour change)
+-----------------------------------------------------------------------------
+
+    o DEG.analysis(), DTEG.analysis(), DEG_model_results(): default
+      lfcShrinkType is now "ashr" when the ashr package is installed
+      (new Suggests), else "normal" as before. Reason: DESeq2 GitHub issue
+      136. When a design group has >= 7 libraries, DESeq() replaces outlier
+      counts; lfcShrink(type = "normal" | "apeglm") then refits the LFCs on
+      the ORIGINAL counts while the p-values come from the replaced fit, so
+      significant genes can get a shrunken LFC of the wrong sign. "ashr" only
+      uses the reported LFC and SE and is consistent. ashr was not slower
+      than "normal" in benchmarks (4 to 180 libraries).
+    o With lfcShrinkType "normal" / "apeglm", a warning is given when DESeq2
+      replaced counts and the installed DESeq2 is < 1.55.1 (all released
+      versions with lfcShrink are affected). From DESeq2 1.55.1 ORFik passes
+      lfcShrink(useReplaced = TRUE) instead. lfcShrinkType = "ashr" without
+      the ashr package warns and falls back to "normal".
+    o Bug fix: DTEG.analysis() ignored its lfcShrinkType argument (the Ribo
+      and RNA LFCs were always shrunken with "normal").
+    o Bug fix: DTEG.analysis() default pairs used all design columns instead
+      of target.contrast (as documented), so with a design of several
+      columns it compared levels of different columns and failed.
+
 ORFik 1.29.26
 =============
 

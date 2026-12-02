@@ -9,7 +9,7 @@ DEG_model_results(
   target.contrast,
   pairs,
   p.value = 0.05,
-  lfcShrinkType = "normal",
+  lfcShrinkType = DEG_lfcShrink_default(),
   as.data.table = TRUE
 )
 }
@@ -31,10 +31,18 @@ p-value to be used as significance threshold for the result groups. I.e.
 for exclusive translation group significant subset for p.value = 0.05 means:
 TE$padj < 0.05 & Ribo$padj < 0.05 & RNA$padj > 0.05.}
 
-\item{lfcShrinkType}{character or NULL. Default "normal", which
-shrinkage to apply to results for low count gene subset.
+\item{lfcShrinkType}{character or NULL. Default "ashr" if the ashr package
+is installed, else "normal" (before ORFik 1.29.27 always "normal").
+Which shrinkage to apply to results for low count gene subset.
 This avoids the problem of extreme fold changes,
- when counts are low. See \link[DESeq2]{lfcShrink}.
+ when counts are low. See \link[DESeq2]{lfcShrink}. NULL: no shrinkage.
+"apeglm" is not supported (it needs coef, ORFik uses contrasts).\cr
+DESeq2 GitHub issue 136: when a design group has >= 7 libraries, DESeq()
+replaces outlier counts, and lfcShrink type "normal" refits the LFCs on the
+original counts while the p-values come from the replaced fit: significant
+genes can get a shrunken LFC of the wrong sign. With DESeq2 < 1.55.1 ORFik
+warns in that case; with DESeq2 >= 1.55.1 it uses
+lfcShrink(useReplaced = TRUE). "ashr" and NULL are not affected.
 A note for DTEG.analysis function: The interaction term (TE),
 is not shrunked as this is not counts, but a ratio.}
 

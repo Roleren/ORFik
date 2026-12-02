@@ -13,7 +13,8 @@
 #' The respective result categories are defined as:
 #' (given a user defined p value, shown here as 0.05):\cr
 #' Significant - p-value adjusted < 0.05 (p-value cutoff decided by the 'p.value' argument)\cr
-#' \cr The LFC values are shrunken by lfcShrink(type = "normal").\cr \cr
+#' \cr The LFC values are shrunken by lfcShrink (type "ashr" if the ashr package
+#' is installed, else "normal", see argument lfcShrinkType).\cr \cr
 #' Remember that DESeq by default can not
 #' do global change analysis, it can only find subsets with changes in LFC!
 #' @inherit DTEG.analysis
@@ -45,7 +46,7 @@ DEG.analysis <- function(df, target.contrast = design[1],
                          pairs = combn.pairs(unlist(df[, target.contrast])),
                          as.data.table = TRUE,
                          fitType = c("parametric", "local", "mean", "glmGamPoi"),
-                         lfcShrinkType = "normal",
+                         lfcShrinkType = DEG_lfcShrink_default(),
                          technical.unit = DE_technical_unit(df)) {
   # Sum technical runs of one library (see DE_collapse_technical)
   force(counts)
@@ -77,7 +78,8 @@ DEG.analysis <- function(df, target.contrast = design[1],
 #' for more details.\cr
 #'
 #' Log fold changes and p-values are created from a Walds test on the comparison contrast described bellow.
-#' The RNA-seq and Ribo-seq LFC values are shrunken using DESeq2::lfcShrink(type = "normal"). Note
+#' The RNA-seq and Ribo-seq LFC values are shrunken using DESeq2::lfcShrink
+#' (type "ashr" if installed, else "normal", see argument lfcShrinkType). Note
 #' that the TE LFC values are not shrunken, since these are ratios and not counts
 #' (as following specifications from deltaTE paper).
 #' The adjusted p-values are created using DESEQ pAdjustMethod = "BH" (Benjamini-Hochberg correction).
@@ -123,7 +125,8 @@ DEG.analysis <- function(df, target.contrast = design[1],
 #' If you do not need isoform variants, subset to longest isoform per gene
 #' either before or in the returned object (See examples).
 #' If you do not have RNA-seq controls, you can still use DESeq on Ribo-seq alone.
-#' \cr The LFC values are shrunken by lfcShrink(type = "normal").\cr \cr
+#' \cr The LFC values are shrunken by lfcShrink (type "ashr" if the ashr package
+#' is installed, else "normal", see argument lfcShrinkType).\cr \cr
 #' Remember that DESeq by default can not
 #' do global change analysis, it can only find subsets with changes in LFC!
 #' @inheritParams DESeq2::DESeq
@@ -177,10 +180,18 @@ DEG.analysis <- function(df, target.contrast = design[1],
 #'  \code{combn.pairs(unlist(df.rfp[, target.contrast])}
 #' @param complex.categories logical, default FALSE. Separate into more groups,
 #' see above for details.
-#' @param lfcShrinkType character or NULL. Default "normal", which
-#' shrinkage to apply to results for low count gene subset.
+#' @param lfcShrinkType character or NULL. Default "ashr" if the ashr package
+#' is installed, else "normal" (before ORFik 1.29.27 always "normal").
+#' Which shrinkage to apply to results for low count gene subset.
 #' This avoids the problem of extreme fold changes,
-#'  when counts are low. See \link[DESeq2]{lfcShrink}.
+#'  when counts are low. See \link[DESeq2]{lfcShrink}. NULL: no shrinkage.
+#' "apeglm" is not supported (it needs coef, ORFik uses contrasts).\cr
+#' DESeq2 GitHub issue 136: when a design group has >= 7 libraries, DESeq()
+#' replaces outlier counts, and lfcShrink type "normal" refits the LFCs on the
+#' original counts while the p-values come from the replaced fit: significant
+#' genes can get a shrunken LFC of the wrong sign. With DESeq2 < 1.55.1 ORFik
+#' warns in that case; with DESeq2 >= 1.55.1 it uses
+#' lfcShrink(useReplaced = TRUE). "ashr" and NULL are not affected.
 #' A note for DTEG.analysis function: The interaction term (TE),
 #' is not shrunked as this is not counts, but a ratio.
 #' @references \url{https://doi.org/10.1002/cpmb.108}
@@ -228,14 +239,14 @@ DTEG.analysis <- function(df.rfp, df.rna,
                           design = ORFik::design(df.rfp), p.value = 0.05,
                           RFP_counts = countTable(df.rfp, "cds", type = "summarized"),
                           RNA_counts = countTable(df.rna, "mrna", type = "summarized"),
-                          batch.effect = FALSE, pairs = combn.pairs(unlist(df.rfp[, design])),
+                          batch.effect = FALSE, pairs = combn.pairs(unlist(df.rfp[, target.contrast])),
                           plot.title = "", plot.ext = ".pdf", width = 6,
                           height = 6, dot.size = 0.4,
                           relative.name = paste0("DTEG_plot", plot.ext),
                           complex.categories = FALSE,
                           plot_to_console = TRUE,
                           fitType = c("parametric", "local", "mean", "glmGamPoi"),
-                          lfcShrinkType = "normal",
+                          lfcShrinkType = DEG_lfcShrink_default(),
                           technical.unit.rfp = DE_technical_unit(df.rfp),
                           technical.unit.rna = DE_technical_unit(df.rna)) {
   # Sum technical runs of one library (see DE_collapse_technical)
@@ -268,7 +279,7 @@ DTEG.analysis <- function(df.rfp, df.rna,
   # Do result analysis: per contrast selected
   dt <- DTEG_model_results(rna, ribo, te,
                            target.contrast, pairs, p.value = p.value,
-                           complex.categories)
+                           complex.categories, lfcShrinkType = lfcShrinkType)
 
   # Plot the result
   message("----------------------"); message("Plotting all results")

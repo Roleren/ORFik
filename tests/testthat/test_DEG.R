@@ -203,3 +203,101 @@ test_that("DEG.analysis gives the same result with technical runs summed as on t
   expect_equal(a$LFC, b$LFC)
   expect_equal(a$padj, b$padj)
 })
+
+# DESeq2 GitHub issue 136: lfcShrink(type = "normal" | "apeglm") refits on the
+# original counts after DESeq() replaced outliers (groups with >= 7 libraries)
+make_replaced_dds <- function() {
+  set.seed(136)
+  n <- 8
+  genes <- paste0("gene", seq_len(300))
+  mu <- sample(50:500, length(genes), replace = TRUE)
+  counts <- matrix(rnbinom(length(genes) * 2 * n, mu = mu, size = 20),
+                   nrow = length(genes),
+                   dimnames = list(genes, paste0("s", seq_len(2 * n))))
+  counts[1:20, 1] <- counts[1:20, 1] * 50L # planted single-library outliers
+  coldata <- S4Vectors::DataFrame(
+    condition = factor(rep(c("WT", "Mutant"), each = n), levels = c("WT", "Mutant")),
+    row.names = colnames(counts))
+  DESeq2::DESeq(DESeq2::DESeqDataSetFromMatrix(counts, coldata, ~ condition),
+                quiet = TRUE)
+}
+dds_replaced <- make_replaced_dds()
+
+test_that("lfcShrink default is ashr when installed", {
+  expected <- if (requireNamespace("ashr", quietly = TRUE)) "ashr" else "normal"
+  expect_equal(ORFik:::DEG_lfcShrink_default(), expected)
+  expect_equal(formals(DEG.analysis)$lfcShrinkType,
+               quote(DEG_lfcShrink_default()))
+  expect_equal(formals(DTEG.analysis)$lfcShrinkType,
+               quote(DEG_lfcShrink_default()))
+})
+
+test_that("DESeq2 issue 136 version check", {
+  expect_false(ORFik:::DEG_lfcShrink_has_useReplaced(package_version("1.50.2")))
+  expect_false(ORFik:::DEG_lfcShrink_has_useReplaced(package_version("1.55.0")))
+  expect_true(ORFik:::DEG_lfcShrink_has_useReplaced(package_version("1.55.1")))
+  expect_true(ORFik:::DEG_lfcShrink_has_useReplaced(package_version("1.56.0")))
+})
+
+test_that("issue 136 warning only for normal/apeglm with replaced counts on affected DESeq2", {
+  expect_true("replaceCounts" %in% SummarizedExperiment::assayNames(dds_replaced))
+  old <- package_version("1.50.2")
+  expect_warning(ORFik:::DEG_lfcShrink_check("normal", dds_replaced, version = old),
+                 "issue 136")
+  expect_warning(ORFik:::DEG_lfcShrink_check("apeglm", dds_replaced, version = old),
+                 "issue 136")
+  # Not affected: no shrinkage, ashr, fixed DESeq2, no replaced counts
+  expect_null(ORFik:::DEG_lfcShrink_check(NULL, dds_replaced, version = old))
+  expect_no_warning(ORFik:::DEG_lfcShrink_check("normal", dds_replaced,
+                                                version = package_version("1.55.1")))
+  expect_no_warning(ORFik:::DEG_lfcShrink_check("normal", fixture$rna, version = old))
+  if (requireNamespace("ashr", quietly = TRUE)) {
+    expect_no_warning(res <- ORFik:::DEG_lfcShrink_check("ashr", dds_replaced, version = old))
+    expect_equal(res, "ashr")
+  } else {
+    expect_warning(res <- ORFik:::DEG_lfcShrink_check("ashr", dds_replaced, version = old),
+                   "needs the ashr package")
+    expect_equal(res, "normal")
+  }
+})
+
+test_that("DEG_model_results warns on installed affected DESeq2 with normal", {
+  skip_if(ORFik:::DEG_lfcShrink_has_useReplaced())
+  pairs <- list(c("Mutant", "WT"))
+  expect_warning(capture.output(
+    ORFik::DEG_model_results(dds_replaced, "condition", pairs,
+                             lfcShrinkType = "normal")), "issue 136")
+  sink <- capture.output(dt <- expect_no_warning(
+    ORFik::DEG_model_results(dds_replaced, "condition", pairs,
+                             lfcShrinkType = NULL)))
+  unshrunk <- DESeq2::results(dds_replaced, contrast = c("condition", "Mutant", "WT"))
+  expect_equal(dt$LFC, unshrunk$log2FoldChange, tolerance = 1e-8)
+})
+
+test_that("ashr shrinkage keeps the sign of significant genes with replaced counts", {
+  skip_if_not_installed("ashr")
+  cv <- c("condition", "Mutant", "WT")
+  sink <- capture.output(res <- ORFik:::DEG_model_results_contrast(
+    dds_replaced, cv, "ashr", verbose = FALSE))
+  unshrunk <- DESeq2::results(dds_replaced, contrast = cv)
+  sig <- which(unshrunk$padj < 0.05)
+  expect_equal(sign(res$log2FoldChange[sig]), sign(unshrunk$log2FoldChange[sig]))
+})
+
+test_that("DTEG.analysis forwards lfcShrinkType", {
+  sink <- capture.output(dt <- suppressWarnings(DTEG.analysis(
+    df.rfp, df.rna, output.dir = NULL, plot_to_console = FALSE,
+    lfcShrinkType = NULL)))
+  sink <- capture.output(rna <- suppressWarnings(ORFik:::DEG_DESeq(
+    countTable(df.rna, "mrna", type = "summarized"), ~ condition)))
+  pair <- combn.pairs(unlist(df.rfp[, "condition"]))[[1]]
+  unshrunk <- DESeq2::results(rna, contrast = c("condition", pair))
+  expect_equal(dt$rna.lfc, unshrunk$log2FoldChange, tolerance = 1e-8)
+})
+
+test_that("DTEG.analysis default pairs come from target.contrast only", {
+  pairs_default <- eval(formals(DTEG.analysis)$pairs,
+                        list(df.rfp = df.rfp, target.contrast = "condition",
+                             design = c("condition", "fraction")))
+  expect_equal(pairs_default, combn.pairs(unlist(df.rfp[, "condition"])))
+})
