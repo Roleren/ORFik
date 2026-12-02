@@ -32,6 +32,17 @@
 #' countOverlaps(gr1, gr2)
 #' countOverlapsW(gr1, gr2, weight = "score")
 countOverlapsW <- function(query, subject, weight = NULL, ..., chunk_size = 2e6) {
+  # Aligned reads (GAlignments, e.g. RNA-seq OFST): one C++ sweep over the reads gives the same
+  # vector (.ofst_regions_counts(), no hit list); NULL where it does not apply
+  if (is(subject, "GAlignments") && (is(query, "GRangesList") || is(query, "GRanges"))) {
+    args <- list(...)
+    if (length(args) == 0 || (identical(names(args), "ignore.strand") && is.logical(args$ignore.strand) &&
+                              length(args$ignore.strand) == 1 && !is.na(args$ignore.strand))) {
+      ign <- if (length(args)) args$ignore.strand else identical(attr(subject, "rna_strand"), "unstranded")
+      res <- .ofst_regions_counts_fast(list(query), subject, weight, ign)[[1]]
+      if (!is.null(res)) return(res)
+    }
+  }
   # Very large queries (e.g. 18 M candidate ORFs of a RefSeq annotation against 20 M reads) give more than 2^31
   # overlap hits in one findOverlaps call ("negative length vectors are not allowed"): count them in chunks.
   if (length(query) > chunk_size) {

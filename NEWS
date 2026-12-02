@@ -1,3 +1,30 @@
+ORFik 1.29.28
+=============
+
+Faster read counts of aligned reads (RNA-seq count tables), same numbers
+-----------------------------------------------------------------------
+
+    o countOverlapsW(<GRangesList | GRanges>, <GAlignments>) now counts in
+      one C++ sweep over the reads (internal .ofst_regions_counts(),
+      ofst_range_counts_cpp()): identical vectors (values, type, names) to
+      the findOverlaps path, i.e. a read counts once per transcript when one
+      of its reference blocks (CIGAR M/=/X/D; N splits blocks) overlaps an
+      exon by >= 1 base, strand aware ("*" matches both; "unstranded" RNA
+      libraries ignore strand), collapsed reads weighted by score.
+      makeSummarizedExperimentFromBam() / countTable_regions(lib.type =
+      "ofst") use it automatically. Exon borders of all regions form one
+      segment index, so .ofst_regions_counts(list of regions, reads) counts
+      e.g. mrna, leaders, cds and trailers in one pass.
+      Benchmark (4 count regions, human GRCh38 / yeast R64): 101 M-read human
+      library 365 s and 29.6 GB peak to ~25-75 s and 4.6 GB; 2.3 M-read
+      library 8.3 s to 1.2 s. No hit list is built, so memory no longer grows
+      with reads x isoforms.
+    o Fallback to the previous path (same result): paired-end alignments,
+      fractional weights, zero-width exons, extra findOverlaps arguments
+      (type, maxgap, ...), unknown CIGAR operations, integer sums beyond the
+      integer range. options(ORFik.fast_range_counts = FALSE) switches the
+      fast path off. Tests: test_ofst_range_counts.R.
+
 ORFik 1.29.27
 =============
 

@@ -61,6 +61,10 @@ rle_range_sums <- function(values, lengths, starts, ends) {
     .Call('_ORFik_rle_range_sums', PACKAGE = 'ORFik', values, lengths, starts, ends)
 }
 
+ofst_range_counts_cpp <- function(ex_chr, ex_strand, ex_start, ex_end, ex_tx, n_tx, n_chr, rd_chr_values, rd_chr_lengths, rd_strand_values, rd_strand_lengths, rd_start, rd_cigar, weight, ignore_strand) {
+    .Call('_ORFik_ofst_range_counts_cpp', PACKAGE = 'ORFik', ex_chr, ex_strand, ex_start, ex_end, ex_tx, n_tx, n_chr, rd_chr_values, rd_chr_lengths, rd_strand_values, rd_strand_lengths, rd_start, rd_cigar, weight, ignore_strand)
+}
+
 ofst_code_runs <- function(x) {
     .Call('_ORFik_ofst_code_runs', PACKAGE = 'ORFik', x)
 }
