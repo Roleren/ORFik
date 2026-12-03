@@ -23,7 +23,8 @@ ofst_merge(
   filter_auto_memory = FALSE,
   remove_softclips = FALSE,
   base = NULL,
-  subtract = NULL
+  subtract = NULL,
+  filter_method = "position"
 )
 }
 \arguments{
@@ -124,6 +125,22 @@ subtracted (removal or replacement of inputs that are contained in
 \code{base}). Rows whose total becomes 0 are dropped; a negative total aborts,
 since it means a subtracted file is not part of the base. Same requirements
 as \code{base}.}
+
+\item{filter_method}{character, default "position". How an over-target
+merge is reduced. "position" (old behaviour): discard whole chromosome/start
+positions, lowest pooled score first. "fold": group rows by their strand-aware
+5' end (seqnames, strand, start on the plus strand / alignment end on the minus
+strand, from the CIGAR reference width or an end column) and fold the lowest
+scoring non-dominant rows into the highest scoring row of the same 5' end:
+their scores (and per-library scores) are added to it, so no reads are lost
+and every read keeps its 5' end and strand; folded reads take the dominant
+row's CIGAR (end, splices, indels; on the minus strand its leftmost start).
+If folding every non-dominant row is not enough, the folded rows with the
+lowest scores are removed (\code{max_filter_score} applies to that step only).
+Combine with \code{remove_softclips = TRUE} (applied first, when inputs are
+read) to collapse soft-clip variants without moving any read.
+The removal summary then reports rows_folded, score_moved and
+rows_removed_fallback.}
 }
 \value{
 a data.table of merged result, it is merged on all columns except "score".
