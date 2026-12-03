@@ -250,6 +250,34 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// ofst_site_hash_cpp
+Rcpp::NumericVector ofst_site_hash_cpp(Rcpp::IntegerVector code, Rcpp::NumericVector chr_hash, Rcpp::IntegerVector site);
+RcppExport SEXP _ORFik_ofst_site_hash_cpp(SEXP codeSEXP, SEXP chr_hashSEXP, SEXP siteSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type code(codeSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type chr_hash(chr_hashSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type site(siteSEXP);
+    rcpp_result_gen = Rcpp::wrap(ofst_site_hash_cpp(code, chr_hash, site));
+    return rcpp_result_gen;
+END_RCPP
+}
+// ofst_site_bucket_cpp
+Rcpp::IntegerVector ofst_site_bucket_cpp(Rcpp::IntegerVector code, Rcpp::NumericVector chr_hash, Rcpp::IntegerVector site, int depth, double bins);
+RcppExport SEXP _ORFik_ofst_site_bucket_cpp(SEXP codeSEXP, SEXP chr_hashSEXP, SEXP siteSEXP, SEXP depthSEXP, SEXP binsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type code(codeSEXP);
+    Rcpp::traits::input_parameter< Rcpp::NumericVector >::type chr_hash(chr_hashSEXP);
+    Rcpp::traits::input_parameter< Rcpp::IntegerVector >::type site(siteSEXP);
+    Rcpp::traits::input_parameter< int >::type depth(depthSEXP);
+    Rcpp::traits::input_parameter< double >::type bins(binsSEXP);
+    rcpp_result_gen = Rcpp::wrap(ofst_site_bucket_cpp(code, chr_hash, site, depth, bins));
+    return rcpp_result_gen;
+END_RCPP
+}
 // ofst_range_counts_cpp
 SEXP ofst_range_counts_cpp(Rcpp::IntegerVector ex_chr, Rcpp::IntegerVector ex_strand, Rcpp::IntegerVector ex_start, Rcpp::IntegerVector ex_end, Rcpp::IntegerVector ex_tx, int n_tx, int n_chr, Rcpp::IntegerVector rd_chr_values, Rcpp::IntegerVector rd_chr_lengths, Rcpp::IntegerVector rd_strand_values, Rcpp::IntegerVector rd_strand_lengths, Rcpp::IntegerVector rd_start, Rcpp::CharacterVector rd_cigar, SEXP weight, bool ignore_strand);
 RcppExport SEXP _ORFik_ofst_range_counts_cpp(SEXP ex_chrSEXP, SEXP ex_strandSEXP, SEXP ex_startSEXP, SEXP ex_endSEXP, SEXP ex_txSEXP, SEXP n_txSEXP, SEXP n_chrSEXP, SEXP rd_chr_valuesSEXP, SEXP rd_chr_lengthsSEXP, SEXP rd_strand_valuesSEXP, SEXP rd_strand_lengthsSEXP, SEXP rd_startSEXP, SEXP rd_cigarSEXP, SEXP weightSEXP, SEXP ignore_strandSEXP) {
@@ -631,6 +659,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_ORFik_findORFs_fasta", (DL_FUNC) &_ORFik_findORFs_fasta, 5},
     {"_ORFik_ofst_rle_blocks", (DL_FUNC) &_ORFik_ofst_rle_blocks, 10},
     {"_ORFik_rle_range_sums", (DL_FUNC) &_ORFik_rle_range_sums, 4},
+    {"_ORFik_ofst_site_hash_cpp", (DL_FUNC) &_ORFik_ofst_site_hash_cpp, 3},
+    {"_ORFik_ofst_site_bucket_cpp", (DL_FUNC) &_ORFik_ofst_site_bucket_cpp, 5},
     {"_ORFik_ofst_range_counts_cpp", (DL_FUNC) &_ORFik_ofst_range_counts_cpp, 15},
     {"_ORFik_ofst_code_runs", (DL_FUNC) &_ORFik_ofst_code_runs, 1},
     {"_ORFik_ofst_point_sums", (DL_FUNC) &_ORFik_ofst_point_sums, 6},

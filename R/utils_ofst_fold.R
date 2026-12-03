@@ -31,41 +31,74 @@
   if ("end" %in% names(dt)) {
     five[minus] <- dt$end[minus]
   } else if ("cigar" %in% names(dt)) {
-    cigar <- as.character(dt$cigar[minus])
-    values <- unique(cigar)
-    width <- cigarWidthAlongReferenceSpace_compat(values)
-    five[minus] <- five[minus] + as.integer(width[match(cigar, values)]) - 1L
+    cigar <- dt$cigar[minus]
+    if (is.factor(cigar)) {   # widths of the levels only (pools: millions of rows per level)
+      used <- which(tabulate(as.integer(cigar), nbins = nlevels(cigar)) > 0L)
+      width <- integer(nlevels(cigar))
+      width[used] <- as.integer(cigarWidthAlongReferenceSpace_compat(levels(cigar)[used]))
+      five[minus] <- five[minus] + width[as.integer(cigar)] - 1L
+    } else {
+      values <- unique(cigar)
+      width <- cigarWidthAlongReferenceSpace_compat(values)
+      five[minus] <- five[minus] + as.integer(width[match(cigar, values)]) - 1L
+    }
   }
   five
+}
+
+# Hash of (chromosome name, coordinate) in [0, 2^32): chromosome names are digested once per level
+# (independent of factor coding), then a C++ splitmix64 finalizer per row (ofst_hash.cpp). Used for the fold
+# (five_prime) partition; ~100x faster than the per-row string digest of .ofst_position_id + .ofst_hash.
+.ofst_site_hash <- function(seqnames, site, depth = NULL, bins = NULL) {
+  if (is.factor(seqnames)) { names <- levels(seqnames); code <- as.integer(seqnames) } else {
+    seqnames <- as.character(seqnames); names <- unique(seqnames); code <- match(seqnames, names) }
+  if (!length(code)) return(if (is.null(depth)) numeric() else integer())
+  chr <- .ofst_hash(enc2utf8(names), 0L, "partition-chr:")
+  if (!is.null(depth)) return(ofst_site_bucket_cpp(code, chr, as.integer(site), as.integer(depth), as.double(bins)))
+  ofst_site_hash_cpp(code, chr, as.integer(site))
 }
 
 # Pooled rows of one leaf, ordered by fold key with the top row first.
 # Columns: keys, score, .top (top row of its key), .gscore (key total score).
 .ofst_fold_rows <- function(dt, keys, source_col) {
-  pooled <- if (length(source_col)) .ofst_reduce_scores(dt, keys) else data.table::copy(dt)
+  # no copy: callers pass a leaf table they do not reuse (columns are added and rows reordered by reference)
+  pooled <- if (length(source_col)) .ofst_reduce_scores(dt, keys) else dt
   if (!is.double(pooled$score)) data.table::set(pooled, j = "score", value = as.double(pooled$score))
   if (!nrow(pooled)) {
     pooled[, `:=`(.top = logical(), .gscore = numeric())]
     return(pooled)
   }
-  strand <- if ("strand" %in% names(pooled)) as.character(pooled$strand) else rep("*", nrow(pooled))
-  key <- data.table::data.table(seqnames = as.character(pooled$seqnames), strand = strand,
-                                five = .ofst_five_prime(pooled))
-  key[, grp := .GRP, by = .(seqnames, strand, five)]
-  data.table::set(pooled, j = ".grp", value = key$grp)
-  key <- NULL
-  # Deterministic top row: highest score, then keys in C-locale character order
-  # (independent of factor levels, input order and partitioning).
+  # Group contiguity: order by (seqnames, strand, 5' end) codes; within a key, the top row is the highest
+  # score, ties by the other key columns in C-locale order (factor tie columns as character), so the
+  # choice is independent of factor levels, input order and partitioning.
+  data.table::set(pooled, j = ".five", value = .ofst_five_prime(pooled))
+  group_cols <- c("seqnames", if ("strand" %in% names(pooled)) "strand", ".five")
   tie_cols <- setdiff(keys, c("seqnames", "strand"))
-  tie_names <- paste0(".tie", seq_along(tie_cols))
+  tie_names <- tie_cols
   for (i in seq_along(tie_cols)) {
     x <- pooled[[tie_cols[i]]]
-    data.table::set(pooled, j = tie_names[i], value = if (is.numeric(x)) x else as.character(x))
+    if (is.factor(x) && identical(levels(x), sort(levels(x), method = "radix"))) {
+      tie_names[i] <- paste0(".tie", i)   # C-locale sorted levels: codes order like the strings
+      data.table::set(pooled, j = tie_names[i], value = as.integer(x))
+    } else if (!is.numeric(x) && !is.character(x)) {
+      tie_names[i] <- paste0(".tie", i)
+      data.table::set(pooled, j = tie_names[i], value = as.character(x))
+    }
   }
-  data.table::setorderv(pooled, c(".grp", "score", tie_names), order = c(1L, -1L, rep(1L, length(tie_names))))
-  data.table::set(pooled, j = ".top", value = !duplicated(pooled$.grp))
-  pooled[, .gscore := sum(score), by = .grp]
-  for (col in c(".grp", tie_names)) data.table::set(pooled, j = col, value = NULL)
+  data.table::setorderv(pooled, c(group_cols, "score", tie_names),
+                        order = c(rep(1L, length(group_cols)), -1L, rep(1L, length(tie_names))))
+  n <- nrow(pooled)
+  top <- rep(FALSE, n); top[1L] <- TRUE
+  if (n > 1L) for (col in group_cols) {
+    x <- pooled[[col]]
+    if (is.factor(x)) x <- as.integer(x)   # factor != compares strings
+    top[-1L] <- top[-1L] | (x[-1L] != x[-n])
+  }
+  data.table::set(pooled, j = ".top", value = top)
+  group <- cumsum(top)
+  sums <- data.table::data.table(g = group, s = pooled$score)[, .(s = sum(s)), by = g]$s   # groups in order
+  data.table::set(pooled, j = ".gscore", value = sums[group])
+  for (col in unique(c(".five", setdiff(tie_names, tie_cols)))) data.table::set(pooled, j = col, value = NULL)
   pooled
 }
 

@@ -47,6 +47,17 @@ test_that("5' end is strand aware: alignment end on the minus strand, incl. spli
                                                                cigar = c("3S5M", "5M2S"))), c(14L, 14L))
 })
 
+test_that("factor cigars give the same 5' ends and top rows as character cigars", {
+  dt <- data.table::data.table(seqnames = "1", strand = c("-", "-", "-", "+"), start = c(10L, 12L, 5L, 10L),
+                               cigar = c("5M", "3M", "2M5N3M", "5M"), score = c(1, 1, 1, 4))
+  f <- data.table::copy(dt); f[, cigar := factor(cigar, levels = sort(unique(cigar), method = "radix"))]
+  expect_equal(ORFik:::.ofst_five_prime(f), ORFik:::.ofst_five_prime(dt))
+  keys <- c("seqnames", "start", "strand", "cigar")
+  a <- ORFik:::.ofst_fold_rows(data.table::copy(dt), keys, NULL)
+  b <- ORFik:::.ofst_fold_rows(f, keys, NULL)
+  expect_equal(as.character(b$cigar), a$cigar); expect_equal(b$.top, a$.top); expect_equal(b$.gscore, a$.gscore)
+})
+
 test_that("five_prime partitioning keeps every row of a minus-strand 5' end in one leaf", {
   set.seed(1)
   n <- 4000L
@@ -57,6 +68,10 @@ test_that("five_prime partitioning keeps every row of a minus-strand 5' end in o
     leaf <- ORFik:::.ofst_partition_id(dt, 0L, 2^(depth + 1), partition = "five_prime")
     expect_true(all(tapply(leaf, five, function(x) length(unique(x))) == 1L))
   }
+  # the C++ site hash depends on chromosome names, not factor coding
+  h1 <- ORFik:::.ofst_site_hash(factor(dt$seqnames, levels = c("x", "1")), five)
+  expect_identical(h1, ORFik:::.ofst_site_hash(dt$seqnames, five))
+  expect_identical(ORFik:::.ofst_site_hash(dt$seqnames, five, depth = 2L, bins = 2), as.integer(h1 %/% 4 %% 2))
   # the old position hash would split them (sanity: the test can fail)
   pos <- ORFik:::.ofst_partition_id(dt, 0L, 4, partition = "position")
   expect_true(any(tapply(pos, five, function(x) length(unique(x))) > 1L))

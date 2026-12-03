@@ -159,8 +159,9 @@
 .ofst_partition_id <- function(dt, depth, bins = 2L, partition = "position") {
   # "position" hashes (seqnames, start); "five_prime" hashes (seqnames, strand-aware 5' end), so all
   # rows of one fold key (see utils_ofst_fold.R) stay in one leaf, also on the minus strand.
-  site <- if (identical(partition, "five_prime")) .ofst_five_prime(dt) else dt$start
-  .ofst_hash(.ofst_position_id(dt$seqnames, site), 0L, "partition:") %/% 2^depth %% bins
+  if (identical(partition, "five_prime"))
+    return(.ofst_site_hash(dt$seqnames, .ofst_five_prime(dt), depth = depth, bins = bins))
+  .ofst_hash(.ofst_position_id(dt$seqnames, dt$start), 0L, "partition:") %/% 2^depth %% bins
 }
 
 .ofst_reduce_scores <- function(dt, keys) {
