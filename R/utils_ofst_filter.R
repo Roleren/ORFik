@@ -406,6 +406,8 @@
 
 .ofst_merge_filtered_at <- function(file_paths, lib_names, row_counts, keys,
                                      keep_all_scores, controls, scratch) {
+  if (identical(controls$filter_method, "fold") && !keep_all_scores && identical(.ofst_fold_engine(), "units"))
+    return(.ofst_merge_fold_units(file_paths, lib_names, row_counts, keys, controls, scratch))
   if (identical(controls$filter_method, "fold"))
     return(.ofst_merge_fold_at(file_paths, lib_names, row_counts, keys, keep_all_scores, controls, scratch))
   message("OFST rescue: ", .ofst_number(sum(row_counts)), " input rows may exceed the final target of ",
