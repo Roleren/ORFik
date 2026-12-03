@@ -106,3 +106,28 @@ test_that("Ribo-like point merges and the position filter never use the fold uni
   expect_identical(run(keep_all_scores = FALSE, filter_target_rows = 300), ref$pos)
   expect_equal(attr(ref$pos, "removal_summary")$method, "lowest_pooled_position_score")
 })
+
+test_that("units engine is deterministic across scratch dirs and worker counts", {
+  tabs <- units_tables(5L)
+  root <- tempfile("units-det-"); dir.create(root); on.exit(unlink(root, recursive = TRUE))
+  paths <- file.path(root, paste0("lib", 1:3, ".ofst"))
+  for (i in 1:3) { x <- data.table::copy(tabs[[i]]); if (i != 2) x[, cigar := factor(cigar)]
+    fst::write_fst(x[order(seqnames, start)], paths[i]) }
+  run <- function(scratch, workers, unit_rows) {
+    dir.create(scratch)
+    old <- options(ORFik.ofst_fold_engine = "units", ORFik.ofst_merge_workers = workers,
+                   ORFik.ofst_fold_unit_workers = workers, ORFik.ofst_fold_unit_rows = unit_rows,
+                   ORFik.ofst_fold_exchange_rows = 900)
+    on.exit(options(old))
+    suppressMessages(ORFik:::ofst_merge(paths, keep_all_scores = FALSE, remove_softclips = TRUE, filter_method = "fold",
+                                        filter_target_rows = 1000, filter_tmpdir = scratch))
+  }
+  a <- run(file.path(root, "s1"), 1L, 900)
+  b <- run(file.path(root, "s2"), 3L, 900)
+  expect_identical(plain_df(b), plain_df(a))
+  sa <- attr(a, "removal_summary"); sb <- attr(b, "removal_summary")
+  # only the scratch locations may differ (they are recorded on purpose)
+  path_fields <- c("scratch_parent", "unit_scratch")
+  expect_identical(sb[setdiff(names(sb), path_fields)], sa[setdiff(names(sa), path_fields)])
+  expect_false(identical(sa$scratch_parent, sb$scratch_parent))
+})
