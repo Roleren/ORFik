@@ -55,3 +55,17 @@ test_that("loader accepts legacy '<gtf>.db_<time>' and old '<gtf sans ext>_<time
     canonical <- legacy
   }
 })
+
+test_that("optimizeTranscriptRegions rebuilds from txdb, ignoring a stale cache", {
+  ref <- make_optimized_ref()
+  on.exit(unlink(ref$dir, recursive = TRUE))
+  prefix <- ORFik:::optimized_txdb_path(ref$db, stop.error = FALSE)
+  full <- loadRegion(ref$db, "cds", skip.optimized = TRUE)
+  expect_true(length(full) > 1)
+  # Make cache stale (missing transcripts)
+  ORFik:::save_RDSQS(full[1], paste0(prefix, "_cds.qs"))
+  expect_length(loadRegion(ref$db, "cds"), 1)
+  suppressMessages(ORFik:::optimizeTranscriptRegions(ref$db, base_path = prefix,
+                                                     regions = "cds"))
+  expect_length(loadRegion(ref$db, "cds"), length(full))
+})

@@ -1242,7 +1242,7 @@ optimizeTranscriptRegions <- function(txdb, base_path = optimized_txdb_path(txdb
                                        regions = c("tx", "mrna", "leaders", "cds", "trailers", "ncRNA")) {
   message("Creating '.qs' speedup files for transcript regions")
   for (region in regions) {
-    save_RDSQS(loadRegion(txdb, region, by = "tx"),
+    save_RDSQS(loadRegion(txdb, region, by = "tx", skip.optimized = TRUE),
                file = paste0(base_path, "_", region, ".qs"))
   }
   return(invisible(NULL))
