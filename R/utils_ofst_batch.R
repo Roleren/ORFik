@@ -62,7 +62,8 @@
   c(.ofst_run_leaves(run$children[[1L]]), .ofst_run_leaves(run$children[[2L]]))
 }
 
-.ofst_write_run <- function(dt, keys, budget, scratch, depth = 0L, prefix = 0) {
+.ofst_write_run <- function(dt, keys, budget, scratch, depth = 0L, prefix = 0,
+                            partition = "position") {
   if (!nrow(dt)) return(NULL)
   if (nrow(dt) <= budget) {
     .downcast_score_if_safe(dt)
@@ -73,36 +74,38 @@
   if (depth >= 32L)
     .ofst_abort("a chromosome/start group needs more than filter_chunk_rows=", .ofst_number(budget),
                 " distinct rows. Increase filter_chunk_rows if RAM permits.")
-  bucket <- .ofst_partition_id(dt, depth)
+  bucket <- .ofst_partition_id(dt, depth, partition = partition)
   occupied <- unique(bucket)
   if (length(occupied) == 1L) {
     # Do not duplicate a large, unsplittable position at every hash bit.
     bucket <- NULL
     children <- list(NULL, NULL)
     children[occupied + 1L] <- list(.ofst_write_run(dt, keys, budget, scratch,
-      depth + 1L, prefix + occupied * 2^depth))
+      depth + 1L, prefix + occupied * 2^depth, partition = partition))
     return(list(children = children, depth = depth, prefix = prefix))
   }
   children <- lapply(0:1, function(i) {
     index <- which(bucket == i)
-    .ofst_write_run(dt[index], keys, budget, scratch, depth + 1L, prefix + i * 2^depth)
+    .ofst_write_run(dt[index], keys, budget, scratch, depth + 1L, prefix + i * 2^depth,
+                    partition = partition)
   })
   list(children = children, depth = depth, prefix = prefix)
 }
 
-.ofst_split_run <- function(run, keys, budget, scratch) {
+.ofst_split_run <- function(run, keys, budget, scratch, partition = "position") {
   if (is.null(run) || is.null(run$path)) return(run)
   dt <- .ofst_read_part(run$path)
-  bucket <- .ofst_partition_id(dt, run$depth)
+  bucket <- .ofst_partition_id(dt, run$depth, partition = partition)
   children <- lapply(0:1, function(i) {
     index <- which(bucket == i)
-    .ofst_write_run(dt[index], keys, budget, scratch, run$depth + 1L, run$prefix + i * 2^run$depth)
+    .ofst_write_run(dt[index], keys, budget, scratch, run$depth + 1L, run$prefix + i * 2^run$depth,
+                    partition = partition)
   })
   unlink(run$path)
   list(children = children, depth = run$depth, prefix = run$prefix)
 }
 
-.ofst_combine_runs <- function(a, b, keys, budget, scratch) {
+.ofst_combine_runs <- function(a, b, keys, budget, scratch, partition = "position") {
   if (is.null(a)) return(b)
   if (is.null(b)) return(a)
   if (a$depth != b$depth || a$prefix != b$prefix)
@@ -110,19 +113,20 @@
   if (!is.null(a$path) && !is.null(b$path)) {
     dt <- data.table::rbindlist(list(.ofst_read_part(a$path), .ofst_read_part(b$path)), use.names = TRUE)
     dt <- .ofst_reduce_scores(dt, keys)
-    result <- .ofst_write_run(dt, keys, budget, scratch, a$depth, a$prefix)
+    result <- .ofst_write_run(dt, keys, budget, scratch, a$depth, a$prefix, partition = partition)
     # Never remove consumed intermediates until their replacement is complete.
     unlink(c(a$path, b$path))
     return(result)
   }
-  a <- .ofst_split_run(a, keys, budget, scratch)
-  b <- .ofst_split_run(b, keys, budget, scratch)
-  children <- lapply(1:2, function(i) .ofst_combine_runs(a$children[[i]], b$children[[i]], keys, budget, scratch))
+  a <- .ofst_split_run(a, keys, budget, scratch, partition)
+  b <- .ofst_split_run(b, keys, budget, scratch, partition)
+  children <- lapply(1:2, function(i) .ofst_combine_runs(a$children[[i]], b$children[[i]], keys, budget, scratch,
+                                                         partition))
   list(children = children, depth = a$depth, prefix = a$prefix)
 }
 
 .ofst_batch_runs <- function(paths, row_counts, keys, source_col, budget, scratch, verbose = TRUE,
-                              remove_softclips = FALSE) {
+                              remove_softclips = FALSE, partition = "position") {
   levels <- pending <- list()
   pending_rows <- 0
   template <- NULL
@@ -135,14 +139,14 @@
     combined <- .ofst_reduce_scores(combined, c(keys, source_col))
     batch <<- batch + 1L
     if (verbose) message("OFST batch merge: batch ", batch, " collapsed to ", .ofst_number(nrow(combined)), " rows before writing.")
-    run <- .ofst_write_run(combined, c(keys, source_col), budget, scratch)
+    run <- .ofst_write_run(combined, c(keys, source_col), budget, scratch, partition = partition)
     combined <- NULL
     level <- 1L
     while (level <= length(levels) && !is.null(levels[[level]])) {
       if (verbose) message("OFST batch merge: combining compacted runs at level ", level, ".")
       previous <- levels[[level]]
       levels[level] <<- list(NULL)
-      run <- .ofst_combine_runs(previous, run, c(keys, source_col), budget, scratch)
+      run <- .ofst_combine_runs(previous, run, c(keys, source_col), budget, scratch, partition)
       level <- level + 1L
     }
     levels[level] <<- list(run)
@@ -170,7 +174,7 @@
   flush()
   run <- NULL
   for (level in seq_along(levels)) if (!is.null(levels[[level]])) {
-    run <- .ofst_combine_runs(run, levels[[level]], c(keys, source_col), budget, scratch)
+    run <- .ofst_combine_runs(run, levels[[level]], c(keys, source_col), budget, scratch, partition)
     levels[level] <- list(NULL)
   }
   list(tree = run, template = template, batches = batch)

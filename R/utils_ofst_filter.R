@@ -156,8 +156,11 @@
   .ofst_hash(id, seed, "rank-a:") * 2^21 + .ofst_hash(id, seed, "rank-b:") %% 2^21
 }
 
-.ofst_partition_id <- function(dt, depth, bins = 2L) {
-  .ofst_hash(.ofst_position_id(dt$seqnames, dt$start), 0L, "partition:") %/% 2^depth %% bins
+.ofst_partition_id <- function(dt, depth, bins = 2L, partition = "position") {
+  # "position" hashes (seqnames, start); "five_prime" hashes (seqnames, strand-aware 5' end), so all
+  # rows of one fold key (see utils_ofst_fold.R) stay in one leaf, also on the minus strand.
+  site <- if (identical(partition, "five_prime")) .ofst_five_prime(dt) else dt$start
+  .ofst_hash(.ofst_position_id(dt$seqnames, site), 0L, "partition:") %/% 2^depth %% bins
 }
 
 .ofst_reduce_scores <- function(dt, keys) {
@@ -221,12 +224,15 @@
 }
 
 .ofst_stage_inputs <- function(paths, row_counts, keys, source_col, chunk_rows, scratch,
-                                remove_softclips = FALSE) {
+                                remove_softclips = FALSE, method = "position") {
+  fold <- identical(method, "fold")
   staged <- .ofst_batch_runs(paths, row_counts, keys, source_col, chunk_rows, scratch,
-                              remove_softclips = remove_softclips)
+                              remove_softclips = remove_softclips,
+                              partition = if (fold) "five_prime" else "position")
   leaves <- lapply(.ofst_run_leaves(staged$tree), function(leaf) {
     dt <- .ofst_read_part(leaf$path)
-    result <- .ofst_finish_partition(dt, keys, source_col, scratch, data_path = leaf$path)
+    result <- if (fold) .ofst_fold_finish_partition(dt, keys, source_col, scratch, data_path = leaf$path) else
+      .ofst_finish_partition(dt, keys, source_col, scratch, data_path = leaf$path)
     result$depth <- leaf$depth
     result$prefix <- leaf$prefix
     result
@@ -399,6 +405,8 @@
 
 .ofst_merge_filtered_at <- function(file_paths, lib_names, row_counts, keys,
                                      keep_all_scores, controls, scratch) {
+  if (identical(controls$filter_method, "fold"))
+    return(.ofst_merge_fold_at(file_paths, lib_names, row_counts, keys, keep_all_scores, controls, scratch))
   message("OFST rescue: ", .ofst_number(sum(row_counts)), " input rows may exceed the final target of ",
           .ofst_number(controls$filter_target_rows), ". Checking the distinct merged rows before removing anything.")
   requested_chunk_rows <- controls$filter_chunk_rows
@@ -531,7 +539,8 @@ ofst_merge_internal <- function(dt_list, lib_names, keep_all_scores = TRUE,
                                 filter_target_rows = 2^31 - 2, filter_seed = 1L,
                                 max_filter_score = Inf, filter_chunk_rows = 5e6,
                                 filter_tmpdir = tempdir(), filter_fallback_dir = NULL,
-                                filter_input_summary = FALSE, filter_auto_memory = FALSE) {
+                                filter_input_summary = FALSE, filter_auto_memory = FALSE,
+                                filter_method = "position") {
   restore_rng <- .ofst_rng_restore()
   on.exit(restore_rng(), add = TRUE)
   if (!is.null(max_filter_value)) {
@@ -542,6 +551,7 @@ ofst_merge_internal <- function(dt_list, lib_names, keep_all_scores = TRUE,
   .ofst_filter_controls(allow_filtering, filter_target_rows, filter_seed,
                         max_filter_score, filter_chunk_rows, filter_tmpdir, filter_fallback_dir, filter_input_summary,
                         filter_auto_memory)
+  .ofst_check_filter_method(filter_method)
   for (arg in c("keep_all_scores", "keepCigar", "sort", "chunkified")) {
     x <- get(arg)
     if (!is.logical(x) || !is.null(dim(x)) || length(x) != 1L || is.na(x)) .ofst_abort(arg, " must be TRUE or FALSE.")
@@ -602,7 +612,7 @@ ofst_merge_internal <- function(dt_list, lib_names, keep_all_scores = TRUE,
                      filter_seed = filter_seed, max_filter_score = max_filter_score,
                      filter_chunk_rows = filter_chunk_rows, filter_tmpdir = filter_tmpdir,
                      filter_fallback_dir = filter_fallback_dir, filter_input_summary = filter_input_summary,
-                     filter_auto_memory = filter_auto_memory)
+                     filter_auto_memory = filter_auto_memory, filter_method = filter_method)
     result <- .ofst_merge_filtered_at(paths, labels,
       vapply(paths, function(p) as.double(fst::metadata_fst(p)$nrOfRows), 0), keys, keep_all_scores, controls, scratch)
     summary <- attr(result, "removal_summary", exact = TRUE)

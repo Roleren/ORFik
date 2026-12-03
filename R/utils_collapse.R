@@ -151,6 +151,21 @@ collapse.by.scores <- function(x) {
 #' columns, if present, are updated. Other metadata remains part of the merge
 #' key. Clip-only CIGARs that would become empty are rejected. Do not enable
 #' this for outputs that must retain original read lengths or clipping QC.
+#' @param filter_method character, default "position". How an over-target
+#' merge is reduced. "position" (old behaviour): discard whole chromosome/start
+#' positions, lowest pooled score first. "fold": group rows by their strand-aware
+#' 5' end (seqnames, strand, start on the plus strand / alignment end on the minus
+#' strand, from the CIGAR reference width or an end column) and fold the lowest
+#' scoring non-dominant rows into the highest scoring row of the same 5' end:
+#' their scores (and per-library scores) are added to it, so no reads are lost
+#' and every read keeps its 5' end and strand; folded reads take the dominant
+#' row's CIGAR (end, splices, indels; on the minus strand its leftmost start).
+#' If folding every non-dominant row is not enough, the folded rows with the
+#' lowest scores are removed (\code{max_filter_score} applies to that step only).
+#' Combine with \code{remove_softclips = TRUE} (applied first, when inputs are
+#' read) to collapse soft-clip variants without moving any read.
+#' The removal summary then reports rows_folded, score_moved and
+#' rows_removed_fallback.
 #' @param allow_filtering logical, default TRUE. If the distinct merged rows
 #' exceed \code{filter_target_rows}, discard whole chromosome/start positions,
 #' lowest pooled score first. FALSE aborts without returning a filtered result.
@@ -261,7 +276,7 @@ ofst_merge <- function(file_paths,
                        filter_chunk_rows = 5e6, filter_tmpdir = tempdir(),
                        filter_fallback_dir = NULL, filter_input_summary = FALSE,
                        filter_auto_memory = FALSE, remove_softclips = FALSE,
-                       base = NULL, subtract = NULL) {
+                       base = NULL, subtract = NULL, filter_method = "position") {
   restore_rng <- .ofst_rng_restore()
   on.exit(restore_rng(), add = TRUE)
   if (!is.character(file_paths) || !is.null(dim(file_paths)) || !length(file_paths) ||
@@ -282,6 +297,7 @@ ofst_merge <- function(file_paths,
   .ofst_filter_controls(allow_filtering, filter_target_rows, filter_seed,
                         max_filter_score, filter_chunk_rows, filter_tmpdir, filter_fallback_dir, filter_input_summary,
                         filter_auto_memory)
+  .ofst_check_filter_method(filter_method)
   .plan_splits(0, limit = dt_max_index_size, max_splits = max_splits)
   # Pooled output: inputs with and without an all-1 width column (P-site files since 2026-09) merge on every path
   # (sorted, general and filtered); a width present in only some inputs is not a key and is dropped (verified all 1).
@@ -313,7 +329,8 @@ ofst_merge <- function(file_paths,
                      filter_seed = filter_seed, max_filter_score = max_filter_score,
                      filter_chunk_rows = filter_chunk_rows, filter_tmpdir = filter_tmpdir,
                      filter_fallback_dir = filter_fallback_dir, filter_input_summary = filter_input_summary,
-                     filter_auto_memory = filter_auto_memory, remove_softclips = remove_softclips)
+                     filter_auto_memory = filter_auto_memory, remove_softclips = remove_softclips,
+                     filter_method = filter_method)
     # Every original input participates in one global decision. Never filter
     # first-round chunks independently, even when their raw row sum is large.
     keys <- setdiff(columns, c("score", if (!keepCigar) "cigar"))   # common columns (a mixed width is not a key)

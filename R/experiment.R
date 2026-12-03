@@ -823,7 +823,8 @@ mergeLibs <- function(df, out_dir = file.path(libFolder(df), "ofst_merged"), mod
                       max_filter_score = Inf, filter_chunk_rows = 5e6,
                       filter_tmpdir = out_dir, filter_fallback_dir = out_dir,
                       filter_input_summary = FALSE, filter_auto_memory = FALSE,
-                      remove_softclips = FALSE, base = NULL, subtract = NULL) {
+                      remove_softclips = FALSE, base = NULL, subtract = NULL,
+                      filter_method = "position") {
   restore_rng <- .ofst_rng_restore()
   on.exit(restore_rng(), add = TRUE)
   if ((!is.null(base) || !is.null(subtract)) && (!identical(mode, "all") || !isFALSE(keep_all_scores)))
@@ -831,6 +832,7 @@ mergeLibs <- function(df, out_dir = file.path(libFolder(df), "ofst_merged"), mod
   if (!is.logical(remove_softclips) || length(remove_softclips) != 1L ||
       !is.null(dim(remove_softclips)) || is.na(remove_softclips))
     .ofst_abort("remove_softclips must be TRUE or FALSE.")
+  .ofst_check_filter_method(filter_method)
   if (!is.character(mode) || length(mode) != 1L || is.na(mode) || !mode %in% c("all", "rep", "lib"))
     .ofst_abort("mergeLibs mode must be 'all', 'rep', or 'lib'.")
   if (!nrow(df) || nrow(df) != length(paths))
@@ -871,7 +873,8 @@ mergeLibs <- function(df, out_dir = file.path(libFolder(df), "ofst_merged"), mod
                      max_filter_score = max_filter_score, filter_chunk_rows = filter_chunk_rows,
                      filter_tmpdir = filter_tmpdir, filter_fallback_dir = filter_fallback_dir,
                      filter_input_summary = filter_input_summary, filter_auto_memory = filter_auto_memory,
-                     remove_softclips = remove_softclips, base = base, subtract = subtract)
+                     remove_softclips = remove_softclips, base = base, subtract = subtract,
+                     filter_method = filter_method)
     .ofst_save_merge(dt, save_path)
     dt <- NULL
   }
