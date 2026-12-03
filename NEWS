@@ -1,3 +1,22 @@
+ORFik 1.29.29
+=============
+
+Soft clip removal keeps per-library score columns
+-------------------------------------------------
+
+    o New ofst_remove_softclips_file(path, out = path): strips the soft clip
+      (S) operations of an OFST file and sums every score column (the total
+      "score" and, in merged files written with keep_all_scores = TRUE, each
+      per-library column) over the rows that become identical. Column names,
+      order and types are kept (factor or character CIGAR); coordinates,
+      coverage and counts are unchanged. Atomic replace (temporary file next
+      to the output, then rename), optional keep_mtime; a file without soft
+      clips is not rewritten. CIGARs are stripped on their unique strings and
+      grouped by integer codes (as the fold units engine).
+    o ofst_merge(remove_softclips = TRUE) / mergeLibs on ONE input file that
+      has per-library score columns now uses the same path and keeps those
+      columns (before, they became merge keys). Other merges are unchanged.
+
 ORFik 1.29.28
 =============
 

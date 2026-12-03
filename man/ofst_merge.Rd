@@ -108,7 +108,11 @@ Start, end, reference width, hard clips, insertions, deletions and splice gaps
 are unchanged. Query width is shortened; explicit qwidth/qwidth1/qwidth2
 columns, if present, are updated. Other metadata remains part of the merge
 key. Clip-only CIGARs that would become empty are rejected. Do not enable
-this for outputs that must retain original read lengths or clipping QC.}
+this for outputs that must retain original read lengths or clipping QC.
+A single input file that already has per-library score columns (a merged
+file written with keep_all_scores = TRUE) keeps them: every score column is
+summed over the rows that become identical, and the file's columns are
+returned as they are (see \code{\link{ofst_remove_softclips_file}}).}
 
 \item{base}{character path or NULL (default). Incremental pooled merge: an
 existing merged OFST file (e.g. the current master "all.ofst", sorted with

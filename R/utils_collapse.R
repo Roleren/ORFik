@@ -151,6 +151,10 @@ collapse.by.scores <- function(x) {
 #' columns, if present, are updated. Other metadata remains part of the merge
 #' key. Clip-only CIGARs that would become empty are rejected. Do not enable
 #' this for outputs that must retain original read lengths or clipping QC.
+#' A single input file that already has per-library score columns (a merged
+#' file written with keep_all_scores = TRUE) keeps them: every score column is
+#' summed over the rows that become identical, and the file's columns are
+#' returned as they are (see \code{\link{ofst_remove_softclips_file}}).
 #' @param filter_method character, default "position". How an over-target
 #' merge is reduced. "position" (old behaviour): discard whole chromosome/start
 #' positions, lowest pooled score first. "fold": group rows by their strand-aware
@@ -304,6 +308,19 @@ ofst_merge <- function(file_paths,
   # Per-library output (keep_all_scores) keeps the strict identical-columns rule.
   sorted_path <- !keep_all_scores && sort && !remove_softclips
   optional <- if (!keep_all_scores) "width" else character()
+  # One merged file with per-library score columns (keep_all_scores = TRUE output) + remove_softclips: strip and
+  # group-sum every score column, keeping the file's columns (lib_names / keep_all_scores do not apply).
+  if (remove_softclips && length(file_paths) == 1L && is.null(base) && is.null(subtract) &&
+      fst::metadata_fst(file_paths)$nrOfRows > 0) {
+    head_row <- fst::read_fst(file_paths, from = 1, to = 1)
+    numeric_cols <- names(head_row)[vapply(head_row, is.numeric, logical(1))]
+    if (length(setdiff(numeric_cols, c(.ofst_softclip_key_columns, "score")))) {
+      message("OFST merge: one input with per-library score columns; removing soft clips and summing every score column.")
+      dt <- .normalize_dt(fst::read_fst(file_paths, as.data.table = TRUE))
+      dt <- .ofst_strip_collapse(dt, sort = sort)
+      return(.ofst_finalize(dt))
+    }
+  }
   if (!is.null(base) || !is.null(subtract))
     return(.ofst_merge_incremental(file_paths, base, subtract, keepCigar, sorted_path,
                                    optional, filter_target_rows))
