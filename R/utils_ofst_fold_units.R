@@ -61,6 +61,19 @@
   values
 }
 
+.ofst_free_bytes <- function(dir) {
+  out <- tryCatch(suppressWarnings(system2("df", c("-B1", "--output=avail", shQuote(dir)), stdout = TRUE, stderr = FALSE)),
+                  error = function(e) character())
+  v <- suppressWarnings(as.numeric(trimws(out[length(out)])))
+  if (!length(v) || is.na(v)) Inf else v
+}
+
+# Slice directory for the next write: the primary scratch unless it is below the free-space floor
+# (shared SSDs: other jobs use them as TMPDIR), then the fallback directory.
+.ofst_fold_units_slice_dir <- function(dirs, floor_bytes) {
+  if (length(dirs) > 1L && .ofst_free_bytes(dirs[1L]) < floor_bytes) dirs[2L] else dirs[1L]
+}
+
 .ofst_fold_units_plan <- function(file_paths, unit_rows) {
   blocks <- lapply(seq_along(file_paths), function(i) {
     b <- .ofst_chr_blocks(file_paths[i])
@@ -80,7 +93,7 @@
   rows
 }
 
-.ofst_fold_units_exchange <- function(i, path, keys, plan, scratch, chunk_rows, strip) {
+.ofst_fold_units_exchange <- function(i, path, keys, plan, dirs, chunk_rows, strip, floor_bytes) {
   n <- as.double(fst::metadata_fst(path)$nrOfRows)
   if (!n) return(data.table::data.table(file = i, rows = 0, slices = 0L))
   cols <- c(keys, "score")
@@ -112,6 +125,7 @@
       h <- .ofst_site_hash(x$seqnames[multi], five[multi])
       unit[multi] <- p$first_unit[multi] + as.integer(h %% p$bins[multi])
     }
+    out_dir <- .ofst_fold_units_slice_dir(dirs, floor_bytes)
     for (u in unique(unit)) {
       idx <- which(unit == u)
       y <- x[idx]
@@ -120,7 +134,7 @@
       data.table::set(y, j = "cigar", value = structure(match(as.integer(cgu), used),
                                                        levels = levels(cgu)[used], class = "factor"))
       slices <- slices + 1L
-      fst::write_fst(y, file.path(scratch, sprintf("u%05d_f%05d_c%04d.fst", u, i, slices)), compress = 50)
+      fst::write_fst(y, file.path(out_dir, sprintf("u%05d_f%05d_c%04d.fst", u, i, slices)), compress = 50)
     }
     x <- NULL
     from <- to + 1
@@ -128,8 +142,8 @@
   data.table::data.table(file = i, rows = n, slices = slices)
 }
 
-.ofst_fold_units_pass1 <- function(u, keys, scratch) {
-  files <- list.files(scratch, sprintf("^u%05d_f", u), full.names = TRUE)
+.ofst_fold_units_pass1 <- function(u, keys, scratch, dirs) {
+  files <- unlist(lapply(dirs, list.files, pattern = sprintf("^u%05d_f", u), full.names = TRUE))
   if (!length(files)) return(NULL)
   d <- data.table::rbindlist(lapply(files, function(f) fst::read_fst(f, as.data.table = TRUE)), use.names = TRUE)
   unlink(files)
@@ -177,16 +191,36 @@
   chunk_rows <- getOption("ORFik.ofst_fold_exchange_rows", 2e8)
   apply_workers <- getOption("ORFik.ofst_fold_unit_workers", max(1L, min(4L, workers)))
   strip <- isTRUE(controls$remove_softclips)
+  floor_bytes <- getOption("ORFik.ofst_fold_min_free_gb", 50) * 1e9
   t0 <- Sys.time()
   plan <- .ofst_fold_units_plan(file_paths, unit_rows)
+  # Scratch: unit slices need ~9 bytes per input row (chr22 RNA: 5.2 GB per 607.7e6 rows). Require 1.25x free in the
+  # primary scratch (filter_tmpdir, e.g. an SSD), else use filter_fallback_dir; re-checked before every chunk write.
+  need <- sum(plan$rows) * getOption("ORFik.ofst_fold_bytes_per_row", 9)
+  dirs <- scratch
+  fallback <- controls$filter_fallback_dir
+  if (!is.null(fallback) && dir.exists(fallback) &&
+      !identical(normalizePath(fallback), normalizePath(dirname(scratch)))) {
+    fb <- file.path(fallback, paste0("orfik-fold-units-", basename(scratch)))
+    dir.create(fb, showWarnings = FALSE)
+    on.exit(unlink(fb, recursive = TRUE), add = TRUE)
+    free_primary <- .ofst_free_bytes(scratch)
+    if (free_primary < 1.25 * need + floor_bytes) {
+      message("OFST fold units: primary scratch '", scratch, "' has ", round(free_primary / 1e9), " GB free < 1.25 x ",
+              round(need / 1e9), " GB estimate + floor; unit slices go to fallback '", fb, "'.")
+      dirs <- fb
+    } else dirs <- c(scratch, fb)
+  }
+  message("OFST fold units: scratch for unit slices: ", paste(dirs, collapse = " (fallback: "), if (length(dirs) > 1) ")",
+          "; estimate ", round(need / 1e9), " GB; free-space floor ", round(floor_bytes / 1e9), " GB.")
   message("OFST fold units: ", length(file_paths), " inputs, ", .ofst_number(sum(plan$rows)), " rows, ",
           sum(plan$bins), " units (", nrow(plan), " chromosomes); exchange with ", workers, " workers.")
   ex <- data.table::rbindlist(.ofst_fold_units_lapply(seq_along(file_paths), function(i)
-    .ofst_fold_units_exchange(i, file_paths[i], keys, plan, scratch, chunk_rows, strip), workers))
+    .ofst_fold_units_exchange(i, file_paths[i], keys, plan, dirs, chunk_rows, strip, floor_bytes), workers))
   message("OFST fold units: exchange done (", ex[, sum(slices)], " slices) in ",
           round(as.numeric(difftime(Sys.time(), t0, units = "mins")), 1), " min; unit pass with ", apply_workers, " workers.")
   units <- seq_len(sum(plan$bins))
-  leaves <- .ofst_fold_units_lapply(units, function(u) .ofst_fold_units_pass1(u, keys, scratch), apply_workers)
+  leaves <- .ofst_fold_units_lapply(units, function(u) .ofst_fold_units_pass1(u, keys, scratch, dirs), apply_workers)
   leaves <- leaves[!vapply(leaves, is.null, NA)]
   before <- sum(vapply(leaves, `[[`, 0, "rows"))
   keys_before <- sum(vapply(leaves, `[[`, 0, "keys_n"))
@@ -258,6 +292,7 @@
                               fallback_cutoff_score = if (is.null(remove_sel)) NA_real_ else remove_sel$value,
                               cutoff_priority = if (is.null(remove_sel)) fold_sel$priority else remove_sel$priority,
                               units = sum(plan$bins), unit_rows = unit_rows, exchange_rows = chunk_rows,
+                              unit_scratch = dirs,
                               by_chromosome = by_chromosome, by_input = by_input),
                          class = c("ofst_removal_summary", "list"))
     data.table::setattr(result, "removal_summary", summary)

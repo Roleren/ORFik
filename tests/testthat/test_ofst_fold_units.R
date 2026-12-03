@@ -32,7 +32,7 @@ units_merge <- function(tables, engine, ..., char = c(FALSE, TRUE, FALSE)) {
 plain_df <- function(x) { x <- data.table::copy(x); data.table::setattr(x, "removal_summary", NULL); as.data.frame(x) }
 
 strip_summary <- function(s) s[setdiff(names(s), c("merge_strategy", "batches", "scratch_parent", "units", "unit_rows",
-                                                     "exchange_rows", "by_input", "requested_chunk_rows"))]
+                                                     "exchange_rows", "by_input", "requested_chunk_rows", "unit_scratch"))]
 
 test_that("units engine gives the batch fold result: fold, ties, soft clips", {
   tabs <- units_tables()
@@ -70,4 +70,39 @@ test_that("strip on unique strings equals .ofst_remove_softclips", {
   expect_equal(s$values[s$code], ORFik:::.ofst_remove_softclips(data.table::data.table(cigar = cg))$cigar)
   f <- ORFik:::.ofst_strip_unique(factor(cg), TRUE)
   expect_equal(f$values[f$code], s$values[s$code])
+})
+
+test_that("unit slices move to filter_fallback_dir below the free-space floor; scratch is cleaned", {
+  tabs <- units_tables(4L)
+  fb <- tempfile("units-fallback-"); dir.create(fb)
+  on.exit(unlink(fb, recursive = TRUE))
+  a <- units_merge(tabs, "batch", remove_softclips = TRUE, filter_target_rows = 1000)
+  old <- options(ORFik.ofst_fold_min_free_gb = 1e12)   # primary never has enough: all slices go to the fallback
+  on.exit(options(old), add = TRUE)
+  b <- units_merge(tabs, "units", remove_softclips = TRUE, filter_target_rows = 1000, filter_fallback_dir = fb)
+  expect_identical(plain_df(b), plain_df(a))
+  us <- attr(b, "removal_summary")$unit_scratch
+  expect_length(us, 1L)
+  expect_true(startsWith(us, normalizePath(fb)) || startsWith(us, fb))
+  expect_length(list.files(fb, recursive = TRUE, all.files = TRUE, no.. = TRUE), 0L)
+})
+
+test_that("Ribo-like point merges and the position filter never use the fold units engine or the C++ hash", {
+  set.seed(9)
+  pt <- function(n) data.table::data.table(seqnames = sample(c("1", "2", "MT"), n, TRUE), start = sample(1:500, n, TRUE),
+                                           strand = sample(c("+", "-"), n, TRUE), width = 1L, score = sample(1:5, n, TRUE))
+  tabs <- list(pt(800), pt(600))
+  root <- tempfile("ribo-"); dir.create(root); on.exit(unlink(root, recursive = TRUE))
+  paths <- file.path(root, c("a.ofst", "b.ofst"))
+  for (i in 1:2) fst::write_fst(tabs[[i]][order(seqnames, start, strand)], paths[i])
+  run <- function(...) suppressMessages(ORFik:::ofst_merge(paths, filter_tmpdir = root, ...))
+  ref <- list(sorted = run(keep_all_scores = FALSE), libs = run(), pos = run(keep_all_scores = FALSE, filter_target_rows = 300))
+  testthat::local_mocked_bindings(.ofst_merge_fold_units = function(...) stop("fold units engine called"),
+                                  .ofst_site_hash = function(...) stop("C++ site hash called"),
+                                  .ofst_merge_fold_at = function(...) stop("batch fold called"))
+  old <- options(ORFik.ofst_fold_engine = "units"); on.exit(options(old), add = TRUE)
+  expect_identical(run(keep_all_scores = FALSE), ref$sorted)
+  expect_identical(run(), ref$libs)
+  expect_identical(run(keep_all_scores = FALSE, filter_target_rows = 300), ref$pos)
+  expect_equal(attr(ref$pos, "removal_summary")$method, "lowest_pooled_position_score")
 })
