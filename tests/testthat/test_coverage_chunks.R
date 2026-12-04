@@ -46,7 +46,11 @@ test_that("coverage retries the real expansion stage and halves failed chunks", 
   }, .package = "ORFik")
   got <- suppressMessages(covRleFromGR(x))
   expect_equal(coverage_chunk_values(got), coverage_chunk_values(expected))
-  expect_equal(calls, c(5L, 2L, rep(1L, 5)))
+  # Expansion runs per chromosome (chr1 holds 3 of the 5 rows): the first
+  # one-shot attempt fails there, then halved chunks retry until each succeeds.
+  expect_identical(calls[1], 3L)
+  expect_true(all(calls[calls > 1L] %in% c(2L, 3L)))
+  expect_identical(sum(calls == 1L), 5L)
 })
 
 test_that("coverage propagates unrelated errors and terminates irreducible failures", {
@@ -194,4 +198,38 @@ test_that("contig indexing preserves non-lexical Seqinfo order and unused contig
     expect_equal(lapply(as.list(ans),as.numeric),lapply(as.list(ref),as.numeric))
   }
   expect_identical(seqinfo(got),seqinfo(x))
+})
+
+test_that("CIGAR expansion in row chunks per chromosome equals one-shot expansion", {
+  # Merged RNA masters (2^31-2 rows) expand to > 2^31-1 CIGAR ranges, which
+  # overflows GenomicAlignments' int buffer (_IntAE_insert_at) in one call.
+  x <- coverage_chunk_fixture()
+  # Unsorted chromosomes: several seqnames runs per chromosome.
+  x <- x[c(1, 2, 3, 5, 4)]
+  oracle <- function(x, w, ignore) {
+    gr <- unlist(grglist(x), use.names = FALSE)
+    wt <- if (length(w) == 1L) as.numeric(w) else rep(as.numeric(w), lengths(grglist(x)))
+    s <- as.character(strand(gr))
+    one <- function(keep) lapply(setNames(seqlevels(x), seqlevels(x)), function(ch) {
+      k <- keep & as.character(seqnames(gr)) == ch
+      as.numeric(coverage(ranges(gr)[k], width = seqlengths(x)[[ch]],
+                          weight = if (length(wt) == 1L) wt else wt[k]))
+    })
+    if (ignore) list(forward = one(rep(TRUE, length(gr)))) else
+      list(forward = one(s %in% c("+", "*")), reverse = one(s %in% c("-", "*")))
+  }
+  for (ignore in c(FALSE, TRUE)) for (w in list(1L, mcols(x)$score)) {
+    expected <- oracle(x, w, ignore)
+    for (rows in c(1, 2, 1e8)) {
+      got <- withr::with_options(list(ORFik.coverage.rows.per.chunk = rows),
+                                 covRleFromGR(x, weight = w, ignore.strand = ignore))
+      expect_equal(lapply(as.list(f(got)), as.numeric), expected$forward)
+      if (!ignore) expect_equal(lapply(as.list(r(got)), as.numeric), expected$reverse)
+      expect_identical(seqinfo(f(got)), seqinfo(x))
+    }
+  }
+  # The real GenomicAlignments overflow message triggers the chunked retry.
+  expect_true(ORFik:::.coverage_size_error(simpleError(paste(
+    "S4Vectors internal error in _IntAE_insert_at(): trying to insert",
+    "a buffer element at an invalid buffer position"))))
 })

@@ -5,35 +5,68 @@
   GenomicAlignments::extractAlignmentRangesOnReference(cigar(x), start(x))
 }
 
-.coverage_alignment_irl <- function(x, weight, ignore.strand) {
-  irl <- .coverage_cigar_ranges(x)
-  counts <- lengths(irl, use.names = FALSE)
-  # Group row indices once instead of rescanning every read for every contig
-  # and strand (important for references with many alternate scaffolds).
-  rows <- split(seq_along(x), as.character(seqnames(x)))
-  s <- as.character(strand(x))
+.coverage_alignment_irl <- function(x, weight, ignore.strand,
+                                    rows.per.chunk = getOption("ORFik.coverage.rows.per.chunk", 5e7)) {
+  # CIGARs are expanded per chromosome in row chunks: GenomicAlignments
+  # stores all expanded ranges of one call in a single int-indexed buffer, so
+  # expanding > 2^31-1 ranges at once fails ("_IntAE_insert_at(): ... invalid
+  # buffer position"), e.g. merged RNA masters at the 2^31-2 row cap.
+  # Chunk coverages are summed (numeric Rle, exact for integer weights < 2^53).
+  rows.per.chunk <- max(1, floor(rows.per.chunk))
   si <- seqinfo(x)
   # Coverage below has explicit chromosome widths. Summing Seqinfo lengths
   # is O(number of chromosomes), independent of reads and coverage runs.
   compress_list <- sum(as.double(seqlengths(si))) <= .Machine$integer.max
-  one_strand <- function(keep) {
-    ans <- lapply(seqlevels(si), function(ch) {
-      i <- rows[[ch]]
-      if (is.null(i)) i <- integer()
-      i <- i[keep[i]]
-      w <- if (length(weight) == 1L) as.numeric(weight) else
-        rep(as.numeric(weight[i]), counts[i])
-      coverage(unlist(irl[i], use.names = FALSE),
-               width = seqlengths(si)[[ch]], weight = w)
-    })
+  scalar_w <- length(weight) == 1L
+  # Row indices per chromosome from the seqnames runs (no per-row character
+  # vector: reads are usually sorted by chromosome, so there are few runs).
+  sn <- seqnames(x)
+  run_rng <- IRanges(start = start(sn), width = runLength(sn))
+  run_chr <- as.character(runValue(sn))
+  rm(sn)
+  add <- function(a, b) if (is.null(a)) b else a + b
+  one_chr <- function(ch) {
+    width <- seqlengths(si)[[ch]]
+    rr <- run_rng[run_chr == ch]
+    i_all <- sequence(width(rr), from = start(rr))
+    empty <- coverage(IRanges(), width = width,
+                      weight = if (scalar_w) as.numeric(weight) else numeric())
+    f <- r <- NULL
+    starts <- seq.int(1, max(1, length(i_all)), by = rows.per.chunk)
+    if (length(i_all)) for (from in starts) {
+      i <- i_all[seq.int(from, min(length(i_all), from + rows.per.chunk - 1))]
+      xi <- x[i]
+      irl <- .coverage_cigar_ranges(xi)
+      counts <- lengths(irl, use.names = FALSE)
+      rg <- unlist(irl, use.names = FALSE)
+      rm(irl)
+      w <- if (scalar_w) as.numeric(weight) else rep(as.numeric(weight[i]), counts)
+      cov_part <- function(keep) {
+        if (is.null(keep)) return(coverage(rg, width = width, weight = w))
+        k <- rep(keep, counts)
+        coverage(rg[k], width = width, weight = if (scalar_w) w else w[k])
+      }
+      if (ignore.strand) {
+        f <- add(f, cov_part(NULL))
+      } else {
+        s <- as.integer(S4Vectors::decode(strand(xi))) # levels "+", "-", "*"
+        f <- add(f, cov_part(s != 2L))
+        r <- add(r, cov_part(s != 1L))
+      }
+      rm(xi, rg, w)
+    }
+    list(f = if (is.null(f)) empty else f, r = if (is.null(r)) empty else r)
+  }
+  res <- lapply(seqlevels(si), one_chr)
+  to_list <- function(which) {
+    ans <- lapply(res, `[[`, which)
     names(ans) <- seqlevels(si)
     # Above INT_MAX, each chromosome still remains run-length encoded.
     ans <- RleList(ans, compress = compress_list)
     seqinfo(ans) <- si
     ans
   }
-  if (ignore.strand) covRle(one_strand(rep(TRUE, length(x)))) else
-    covRle(one_strand(s %in% c("+", "*")), one_strand(s %in% c("-", "*")))
+  if (ignore.strand) covRle(to_list("f")) else covRle(to_list("f"), to_list("r"))
 }
 
 .coverage_alignment_weight <- function(x, weight) {
@@ -58,7 +91,8 @@
                 "subsetting a Vector derivative of length 2\\^31",
                 "cumulated length of its list elements",
                 "too many (ranges|elements)",
-                "maximum.*buffer.*size", "buffer.*size.*maximum"), collapse = "|"),
+                "maximum.*buffer.*size", "buffer.*size.*maximum",
+                "invalid buffer position", "_IntAE_insert_at"), collapse = "|"),
         gsub("[[:space:]]+", " ", conditionMessage(e)), ignore.case = TRUE)
 }
 
