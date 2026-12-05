@@ -125,10 +125,12 @@ Requires \code{keep_all_scores = FALSE}, \code{sort = TRUE}, chromosome-sorted
 inputs and no soft-clip removal; never filters (aborts instead).}
 
 \item{subtract}{character paths or NULL (default). Inputs whose scores are
-subtracted (removal or replacement of inputs that are contained in
-\code{base}). Rows whose total becomes 0 are dropped; a negative total aborts,
-since it means a subtracted file is not part of the base. Same requirements
-as \code{base}.}
+subtracted from \code{base} before adding new inputs. Subtraction requires
+verified provenance from a lossless \code{mergeLibs} merge. Each subtract
+path must be a unique, unchanged input at its recorded path and must differ
+from the base and all added paths. Scores must be finite and non-negative;
+subtraction aborts if a base score would become negative. Rows whose final
+score is zero are dropped. Use the OFST store for in-place replacements.}
 
 \item{filter_method}{character, default "position". How an over-target
 merge is reduced. "position" (old behaviour): discard whole chromosome/start

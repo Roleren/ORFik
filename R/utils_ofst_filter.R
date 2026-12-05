@@ -16,7 +16,7 @@
   }
 }
 
-.ofst_save_merge <- function(dt, path) {
+.ofst_save_merge <- function(dt, path, manifest = NULL) {
   # Prepare both artifacts before replacing either. A NULL sidecar explicitly
   # records an unfiltered merge, including when overwriting a filtered output.
   cache <- tryCatch(.ofst_new_cache(dirname(path), "output"),
@@ -33,6 +33,7 @@
   tryCatch({
     fst::write_fst(dt, output_tmp)
     saveRDS(attr(dt, "removal_summary", exact = TRUE), summary_tmp)
+    if (!is.null(manifest)) staged_output <- .ofst_merge_file_snapshot(output_tmp)
   }, error = function(e) .ofst_abort("cannot prepare merged output and summary for '", path,
                                     "'. Check disk space/permissions; existing output was not replaced. ", conditionMessage(e)))
   owner <- .ofst_cache_owner(cache)
@@ -51,6 +52,20 @@
                 "'. The correct summary is preserved at '", summary_tmp, "'; do not use any old sidecar.")
   }
   preserve_summary <- FALSE
+  input_sidecar <- .ofst_merge_inputs_path(path)
+  if (is.null(manifest)) {
+    unlink(input_sidecar)
+  } else {
+    manifest$output <- .ofst_merge_file_snapshot(path)
+    # A rename may change ctime, but must preserve size and mtime.
+    stamp <- c("size", "mtime")
+    if (!identical(manifest$output[stamp], staged_output[stamp]))
+      .ofst_abort("merged output changed during publication; input provenance was not written.")
+    manifest_tmp <- file.path(cache, "merge_inputs.rds")
+    saveRDS(manifest, manifest_tmp)
+    if (!file.rename(manifest_tmp, input_sidecar))
+      .ofst_abort("merged output was written to '", path, "', but its input provenance could not be published.")
+  }
   .ofst_index_write(path, dt)
   message("OFST merge: saved ", path, "; removal summary: ", sidecar,
           if (is.null(attr(dt, "removal_summary", exact = TRUE))) " (NULL: no filtering)." else ".")

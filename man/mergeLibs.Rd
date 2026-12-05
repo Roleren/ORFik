@@ -141,8 +141,9 @@ with \code{keep_all_scores = FALSE}: an existing merged file (e.g. the current
 It may be the output file itself. See \code{\link{ofst_merge}}.}
 
 \item{subtract}{character paths or NULL (default). Only with \code{base}
-semantics as in \code{\link{ofst_merge}}: files whose scores are removed from
-the merged result (removed or replaced libraries contained in \code{base}).}
+semantics as in \code{\link{ofst_merge}}: unchanged inputs removed from the
+base before adding new libraries. Use the OFST store when a library was
+overwritten in place.}
 
 \item{filter_method}{character, default "position". How an over-target
 merge is reduced. "position" (old behaviour): discard whole chromosome/start
@@ -166,7 +167,11 @@ requested, individual library scores. Each output also has a companion
 \code{<output>.ofst.removal_summary.rds}, readable with \code{readRDS()}:
 the removal summary described in \code{ofst_merge}, or NULL if no filtering
 occurred. The sidecar is replaced even for an unfiltered overwrite, so an
-earlier filtering report is not silently left behind.
+earlier filtering report is not silently left behind. Lossless pooled
+\code{mode = "all"} merges without soft-clip removal also record inputs in
+\code{.<output>.ofst.merge_inputs.rds}. Subtraction requires this sidecar
+to match the base. Rebuild legacy bases before subtracting; a pipeline
+\code{merge_input_files.csv} does not describe the base's merge settings.
 }
 \description{
 Aggregate count of reads (from the "score" column) by making a merged library.

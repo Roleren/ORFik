@@ -777,14 +777,19 @@ simpleLibs <- convertLibs
 #' "all.ofst") the libraries are added to, instead of re-merging every library.
 #' It may be the output file itself. See \code{\link{ofst_merge}}.
 #' @param subtract character paths or NULL (default). Only with \code{base}
-#' semantics as in \code{\link{ofst_merge}}: files whose scores are removed from
-#' the merged result (removed or replaced libraries contained in \code{base}).
+#' semantics as in \code{\link{ofst_merge}}: unchanged inputs removed from the
+#' base before adding new libraries. Use the OFST store when a library was
+#' overwritten in place.
 #' @return Invisible NULL. Merged files contain the summed score and, if
 #' requested, individual library scores. Each output also has a companion
 #' \code{<output>.ofst.removal_summary.rds}, readable with \code{readRDS()}:
 #' the removal summary described in \code{ofst_merge}, or NULL if no filtering
 #' occurred. The sidecar is replaced even for an unfiltered overwrite, so an
-#' earlier filtering report is not silently left behind.
+#' earlier filtering report is not silently left behind. Lossless pooled
+#' \code{mode = "all"} merges without soft-clip removal also record inputs in
+#' \code{.<output>.ofst.merge_inputs.rds}. Subtraction requires this sidecar
+#' to match the base. Rebuild legacy bases before subtracting; a pipeline
+#' \code{merge_input_files.csv} does not describe the base's merge settings.
 #' @details Filtering controls are passed unchanged to \code{ofst_merge} for
 #' each merge group. The default permits lossy positional rescue only when
 #' distinct merged rows exceed \code{filter_target_rows}. Set
@@ -867,6 +872,16 @@ mergeLibs <- function(df, out_dir = file.path(libFolder(df), "ofst_merged"), mod
     specific_paths <- filepaths[libs[[name]]]
     specific_names <- lib_names_full[libs[[name]]]
     save_path <- file.path(out_dir, paste0(name, ".ofst"))
+    track_inputs <- mode == "all" && isFALSE(keep_all_scores) && !remove_softclips
+    manifest <- NULL
+    if (track_inputs) {
+      added <- .ofst_merge_file_snapshot(specific_paths)
+      settings <- list(keepCigar = TRUE, sort = TRUE, remove_softclips = FALSE)
+      if (!is.null(base)) {
+        base_snapshot <- .ofst_merge_file_snapshot(base, what = "base", n = 1L)
+        base_inputs <- .ofst_merge_base_inputs(base_snapshot, settings)
+      }
+    }
     dt <- ofst_merge(specific_paths, specific_names, keep_all_scores,
                      max_splits = max_splits, allow_filtering = allow_filtering,
                      filter_target_rows = filter_target_rows, filter_seed = filter_seed,
@@ -875,7 +890,21 @@ mergeLibs <- function(df, out_dir = file.path(libFolder(df), "ofst_merged"), mod
                      filter_input_summary = filter_input_summary, filter_auto_memory = filter_auto_memory,
                      remove_softclips = remove_softclips, base = base, subtract = subtract,
                      filter_method = filter_method)
-    .ofst_save_merge(dt, save_path)
+    if (track_inputs) {
+      .ofst_merge_check_snapshot(added, specific_paths)
+      if (!is.null(base)) .ofst_merge_check_snapshot(base_snapshot, base)
+      if (is.null(attr(dt, "removal_summary", exact = TRUE)) &&
+          (is.null(base) || !is.null(base_inputs))) {
+        if (length(subtract)) {
+          removed <- .ofst_merge_file_snapshot(subtract)
+          indices <- .ofst_merge_check_subtract(added, base_snapshot, removed, base_inputs)
+          base_inputs <- base_inputs[-indices, , drop = FALSE]
+        }
+        manifest <- list(version = 1L, settings = settings,
+                         inputs = if (is.null(base)) added else rbind(base_inputs, added))
+      }
+    }
+    .ofst_save_merge(dt, save_path, manifest)
     dt <- NULL
   }
   return(invisible(NULL))

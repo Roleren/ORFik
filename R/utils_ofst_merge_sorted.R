@@ -65,7 +65,8 @@
   stopifnot(length(file_paths) > 0L, keys[1L] == "seqnames",
             is.logical(subtract), length(subtract) == length(file_paths), !anyNA(subtract))
   t0 <- Sys.time()
-  incremental <- !is.null(base) || any(subtract)
+  has_subtract <- any(subtract)
+  incremental <- !is.null(base) || has_subtract
   blocks <- lapply(file_paths, .ofst_chr_blocks)
   if (any(vapply(blocks, is.null, logical(1)))) return(NULL)   # a chromosome split in a file: fall back
   for (i in seq_along(blocks)) data.table::set(blocks[[i]], j = "file", value = rep.int(i, nrow(blocks[[i]])))
@@ -95,6 +96,8 @@
   read_input <- function(path, schema, from, to) {
     has_width <- "width" %in% schema && !"width" %in% keys
     x <- .ofst_read_ranges(path, from, to, c(value_keys, "score", if (has_width) "width"))
+    if (has_subtract && (!is.numeric(x$score) || any(!is.finite(x$score)) || any(x$score < 0)))
+      .ofst_abort("scores must be finite and non-negative in '", path, "' during subtraction.")
     if (has_width) {
       if (anyNA(x$width) || any(x$width != 1L))
         .ofst_abort("input '", path, "' has a width column with values other than 1; ",
@@ -113,9 +116,8 @@
       if (is.factor(x[[col]])) data.table::set(x, j = col, value = as.character(x[[col]]))
     x
   }
-  merge_unit <- function(u) {
-    unit_chrs <- units[unit == u]$chr
-    runs <- blocks[chr %in% unit_chrs][order(file, from)]
+  group_inputs <- function(runs) {
+    if (!nrow(runs)) return(NULL)
     sub <- data.table::copy(runs)
     # adjacent chromosome blocks of a file become one range
     sub[, grp := cumsum(c(TRUE, from[-1L] != to[-.N] + 1)), by = file]
@@ -129,12 +131,38 @@
     }), use.names = TRUE)
     # chromosome from the (file, chromosome) block layout; no seqnames column read
     if (nrow(d)) data.table::set(d, j = "seqnames", value = rep.int(match(runs$chr, chrs), runs$to - runs$from + 1))
-    if (!nrow(d)) {
+    d[, .(score = sum(score, na.rm = TRUE)), keyby = c("seqnames", value_keys)]
+  }
+  sum_groups <- function(first, second, subtracting = FALSE) {
+    if (!nrow(first)) return(second)
+    kc <- c("seqnames", value_keys)
+    int_keys <- all(vapply(kc, function(k) is.integer(first[[k]]) && is.integer(second[[k]]), logical(1)))
+    r <- if (int_keys) tryCatch(
+      ofst_sorted_sum_merge(.ofst_cols(first, kc), as.numeric(first$score),
+                            .ofst_cols(second, kc), as.numeric(second$score),
+                            drop_zero = subtracting, forbid_negative = subtracting),
+      error = function(e) if (grepl("first input is not sorted", conditionMessage(e))) NULL else stop(e))
+    if (!is.null(r)) {
+      result <- data.table::setDT(r$keys)
+      data.table::set(result, j = "score", value = r$score)
+    } else {   # non-integer keys (e.g. CIGAR strings) or an unsorted base
+      result <- data.table::rbindlist(list(first, second), use.names = TRUE)[
+        , .(score = sum(score, na.rm = TRUE)), keyby = kc]
+    }
+    data.table::setattr(result, "sorted", NULL)
+    result
+  }
+  merge_unit <- function(u) {
+    unit_chrs <- units[unit == u]$chr
+    runs <- blocks[chr %in% unit_chrs][order(file, from)]
+    # Check the subtraction against the base alone. Additions must never
+    # cover a deficit, even when they share the exact same alignment key.
+    g <- group_inputs(if (has_subtract) runs[subtract[file]] else runs)
+    if (is.null(g)) {
       g <- data.table::data.table(seqnames = integer())
       for (k in value_keys) data.table::set(g, j = k, value = integer())
       data.table::set(g, j = "score", value = numeric())
-    } else g <- d[, .(score = sum(score, na.rm = TRUE)), keyby = c("seqnames", value_keys)]
-    d <- NULL
+    }
     data.table::setattr(g, "sorted", NULL)
     if (!is.null(base)) {
       # base block of this unit, in chromosome code order (the base is sorted within each block)
@@ -145,27 +173,18 @@
         data.table::set(x, j = "seqnames", value = rep.int(match(bb$chr[j], chrs), nrow(x)))
         x
       }), use.names = TRUE)
-      if (nrow(b)) {
-        kc <- c("seqnames", value_keys)
-        int_keys <- all(vapply(kc, function(k) is.integer(b[[k]]) && is.integer(g[[k]]), logical(1)))
-        # linear merge; a base that is not in merge order (not written by ofst_merge) is grouped instead
-        r <- if (int_keys) tryCatch(
-          ofst_sorted_sum_merge(.ofst_cols(b, kc), as.numeric(b$score), .ofst_cols(g, kc), as.numeric(g$score),
-                                drop_zero = any(subtract), forbid_negative = any(subtract)),
-          error = function(e) if (grepl("first input is not sorted", conditionMessage(e))) NULL else stop(e))
-        if (!is.null(r)) {
-          b <- NULL
-          g <- data.table::setDT(r$keys)
-          data.table::set(g, j = "score", value = r$score)
-        } else {   # non-integer keys (e.g. cigar strings) or unsorted base: group base and delta together
-          g <- data.table::rbindlist(list(b, g), use.names = TRUE)[
-            , .(score = sum(score, na.rm = TRUE)), keyby = kc]
-          data.table::setattr(g, "sorted", NULL)
-        }
-      }
+      if (nrow(b)) g <- sum_groups(b, g, subtracting = has_subtract)
+      b <- NULL
     }
-    if (any(subtract)) {
-      if (any(g$score < 0)) .ofst_abort("a merged score is negative: a subtracted input is not contained in the base.")
+    if (has_subtract) {
+      if (any(!is.finite(g$score) | g$score < 0))
+        .ofst_abort("a base score after subtraction is negative or non-finite.")
+      added <- group_inputs(runs[!subtract[file]])
+      if (!is.null(added)) {
+        data.table::setattr(added, "sorted", NULL)
+        g <- sum_groups(g, added)
+      }
+      if (any(!is.finite(g$score))) .ofst_abort("a merged score is non-finite.")
       g <- g[score != 0]
     }
     g

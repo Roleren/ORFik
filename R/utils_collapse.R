@@ -222,10 +222,12 @@ collapse.by.scores <- function(x) {
 #' Requires \code{keep_all_scores = FALSE}, \code{sort = TRUE}, chromosome-sorted
 #' inputs and no soft-clip removal; never filters (aborts instead).
 #' @param subtract character paths or NULL (default). Inputs whose scores are
-#' subtracted (removal or replacement of inputs that are contained in
-#' \code{base}). Rows whose total becomes 0 are dropped; a negative total aborts,
-#' since it means a subtracted file is not part of the base. Same requirements
-#' as \code{base}.
+#' subtracted from \code{base} before adding new inputs. Subtraction requires
+#' verified provenance from a lossless \code{mergeLibs} merge. Each subtract
+#' path must be a unique, unchanged input at its recorded path and must differ
+#' from the base and all added paths. Scores must be finite and non-negative;
+#' subtraction aborts if a base score would become negative. Rows whose final
+#' score is zero are dropped. Use the OFST store for in-place replacements.
 #' @details Chromosome and strand columns may be character or factor, including
 #' different factor levels in different files. Factors are retained internally
 #' to reduce memory use. Coordinates must be integer-valued and fit in a 32-bit
@@ -404,7 +406,8 @@ ofst_merge <- function(file_paths,
 .ofst_merge_incremental <- function(file_paths, base, subtract, keepCigar, sorted_path,
                                     optional, filter_target_rows) {
   check_paths <- function(x, what, n = NULL) {
-    if (!is.character(x) || anyNA(x) || any(!nzchar(x)) || (!is.null(n) && length(x) != n))
+    if (!is.character(x) || !is.null(dim(x)) || anyNA(x) || any(!nzchar(x)) ||
+        (!is.null(n) && length(x) != n))
       .ofst_abort(what, " must be ", if (!is.null(n)) "one " else "", "non-empty path", if (is.null(n)) "s" else "", ".")
     bad <- x[!file.exists(x) | dir.exists(x)]
     if (length(bad)) .ofst_abort(what, " files do not exist: ", paste(bad, collapse = ", "))
@@ -413,6 +416,15 @@ ofst_merge <- function(file_paths,
   if (!is.null(subtract)) check_paths(subtract, "subtract")
   if (!sorted_path)
     .ofst_abort("base/subtract (incremental merge) need keep_all_scores = FALSE, sort = TRUE and remove_softclips = FALSE.")
+  if (length(subtract)) {
+    if (is.null(base)) .ofst_abort("subtract requires a base.")
+    added <- .ofst_merge_file_snapshot(file_paths)
+    removed <- .ofst_merge_file_snapshot(subtract)
+    base_snapshot <- .ofst_merge_file_snapshot(base)
+    settings <- list(keepCigar = keepCigar, sort = TRUE, remove_softclips = FALSE)
+    base_inputs <- .ofst_merge_base_inputs(base_snapshot, settings)
+    .ofst_merge_check_subtract(added, base_snapshot, removed, base_inputs)
+  }
   inputs <- c(file_paths, subtract)
   columns <- .validate_schema(c(inputs, base), optional = optional)
   keys <- setdiff(columns, c("score", if (!keepCigar) c("cigar", "cigar1", "cigar2")))
@@ -423,6 +435,11 @@ ofst_merge <- function(file_paths,
   if (is.null(dt))
     .ofst_abort("incremental merge (base/subtract) needs every input and the base to hold each chromosome as one ",
                 "contiguous row block, and units below 2^31 rows; merge all original inputs instead.")
+  if (length(subtract)) {
+    .ofst_merge_check_snapshot(added, file_paths)
+    .ofst_merge_check_snapshot(removed, subtract)
+    .ofst_merge_check_snapshot(base_snapshot, base)
+  }
   .ofst_finalize(dt)
 }
 
