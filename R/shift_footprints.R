@@ -173,19 +173,22 @@ shiftFootprints <- function(footprints, shifts, sort = TRUE) {
 #' not tune this method. Candidate offsets are -18 through -6, require at least
 #' six remaining read bases, and match the dominant 5' phase between CDS
 #' positions 18 (inclusive) and CDS width minus 30 (exclusive), zero-based.
-#' A candidate at offset \eqn{o} predicts a TIS peak at \eqn{o} and a TTS peak
-#' at \eqn{o - 3}, relative to the first base of each codon.
+#' A candidate at offset \eqn{o} predicts a TIS peak at \eqn{o} and uses the
+#' stronger TTS peak at \eqn{o - 3} or \eqn{o - 2}, relative to the first base
+#' of each codon. The downstream TTS position can support the same CDS phase.
 #'
-#' Register confidence is the minimum ratio to the evidence thresholds. The
-#' CDS body requires 200 reads, a dominant frame share of 0.55 and a 1.5-fold
-#' frame margin. At least three loci must individually favor that frame and
-#' they must represent at least half the loci with body reads. Each anchor
-#' requires 20 reads from at least three loci, with at most half the peak
-#' contributed by one locus. The peak must reach 2.5 times the mean of its two
-#' neighbors on either side and 1.25 times the same-phase runner-up. The TIS peak
-#' must also reach 1.25 times the median at same-phase TIS positions +15 to +30.
-#' Peak ratios use a denominator floor of one read. Both winners must agree
-#' and beat the other phases. No offset is returned for undecidable lengths.
+#' Register confidence is the minimum ratio to the reference thresholds and
+#' must reach 0.65. Each length must also meet \code{min_reads} independently.
+#' The CDS-body reference values are 200 reads, a dominant frame share of 0.55,
+#' a 1.5-fold frame margin, and three supporting loci representing at least
+#' half the loci with body reads. Each anchor is compared with five reads,
+#' three loci, at most half the peak from one locus, 2.5 times the mean of its
+#' two neighbors on either side, and 1.25 times the same-phase runner-up. The TIS
+#' peak is also compared with 1.25 times the median at same-phase TIS positions
+#' +15 to +30. Peak ratios use a denominator floor of one read. Both anchors
+#' must have unique same-phase winners, identify the same offset and beat the
+#' other phases. Evidence is scored per read length. No offset is returned for
+#' undecidable lengths.
 #' @return a data.table with lengths of footprints and their predicted
 #' corresponding offsets. For \code{method = "register"}, the
 #' \code{"shift_register"} attribute contains diagnostics for every observed

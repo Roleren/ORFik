@@ -1,5 +1,5 @@
 register_library <- function(offsets = -12L, periodic = TRUE, stop_delta = 0L,
-                             ramp = 0, hotspot = FALSE) {
+                             ramp = 0, hotspot = FALSE, start_score = 50, stop_score = 40) {
   n <- 6L
   left <- seq_len(n) * 1000L
   direction <- rep(c("+", "-"), length.out = n)
@@ -12,11 +12,11 @@ register_library <- function(offsets = -12L, periodic = TRUE, stop_delta = 0L,
   annotation$exon_id <- rep(paste0("exon", seq_len(n)), 2L)
   txdb <- suppressWarnings(txdbmaker::makeTxDbFromGRanges(annotation))
 
-  reads <- Map(function(offset, len) {
+  reads <- Map(function(offset, len, start, stop) {
     body <- if (periodic) seq(45L, 240L, by = 3L) else 45L:242L
     ramp_pos <- (15L:30L)[(15L:30L) %% 3L == offset %% 3L]
     pos <- c(body + offset, offset, 294L + offset + stop_delta, ramp_pos)
-    sc <- c(rep(3, length(body)), 50, 40, rep(ramp, length(ramp_pos)))
+    sc <- c(rep(3, length(body)), start, stop, rep(ramp, length(ramp_pos)))
     read_vs_locus <- lapply(seq_len(n), function(i) {
       plus <- direction[i] == "+"
       first <- if (plus) left[i] + 60L + pos else left[i] + 359L - pos
@@ -25,7 +25,7 @@ register_library <- function(offsets = -12L, periodic = TRUE, stop_delta = 0L,
               direction[i], score = sc)
     })
     do.call(c, read_vs_locus)
-  }, offsets, 23L + seq_along(offsets))
+  }, offsets, 23L + seq_along(offsets), start_score, stop_score)
   list(txdb = txdb, reads = do.call(c, reads))
 }
 
@@ -73,6 +73,47 @@ test_that("register rejects conflicting anchors, a start ramp, and a single-locu
     expect_equal(nrow(shifts), 0L)
     expect_match(attr(shifts, "shift_register")$reason, reason)
   }
+})
+
+test_that("a downstream stop peak can support the unshifted CDS phase", {
+  skip_if_not_installed("txdbmaker")
+  x <- register_library(stop_delta = 1L)
+  tx_names <- filterTranscripts(x$txdb, minThreeUTR = NULL)
+  evidence <- collect_shift_register_evidence(x$reads, x$txdb, tx_names, NULL, 24L)
+  exact <- shift_register_metrics(24L, evidence$depth$w, 1000, evidence$counts, 0L)
+  tolerant <- shift_register_metrics(24L, evidence$depth$w, 1000, evidence$counts, 1L)
+  expect_equal(shift_register_decide(list(exact), 20, 1.25, 1, 0L)$status, "undecidable")
+  call <- shift_register_decide(list(tolerant), 20, 1.25, 1, 0L)
+  expect_equal(call$status, "accepted")
+  expect_equal(call$tis_offset, -12L)
+  expect_equal(call$tts_offset, -12L)
+  expect_equal(detectRibosomeShifts(x$reads, x$txdb, accepted.lengths = 24L,
+                                  method = "register")$offsets_start, -12L)
+})
+
+test_that("the tuned cutoff still rejects tied start peaks in the same CDS phase", {
+  skip_if_not_installed("txdbmaker")
+  x <- register_library()
+  start_reads <- x$reads[x$reads$score == 50]
+  tied <- IRanges::shift(start_reads, ifelse(as.character(strand(start_reads)) == "+", 3L, -3L))
+  shifts <- detectRibosomeShifts(c(x$reads, tied), x$txdb, accepted.lengths = 24L,
+                                method = "register")
+  expect_equal(nrow(shifts), 0L)
+  expect_match(attr(shifts, "shift_register")$reason, "ambiguous_anchor")
+})
+
+test_that("neighboring lengths supply depth only when their registers agree", {
+  skip_if_not_installed("txdbmaker")
+  x <- register_library(c(-12L, -12L, -9L), start_score = c(2, 50, 2), stop_score = c(2, 40, 2))
+  tx_names <- filterTranscripts(x$txdb, minThreeUTR = NULL)
+  evidence <- collect_shift_register_evidence(x$reads, x$txdb, tx_names, NULL, 24:26)
+  metrics <- Map(shift_register_metrics, evidence$depth$fraction, evidence$depth$w,
+                 MoreArgs = list(min_reads = 1000, evidence = evidence$counts, stop_tolerance = 1L))
+  direct <- shift_register_decide(metrics, 20, 1.25, 1, 0L)
+  pooled <- shift_register_decide(metrics, 20, 1.25, 1, 1L)
+  expect_equal(direct[status == "accepted"]$fraction, 25L)
+  expect_equal(pooled[status == "accepted"]$fraction, 24:25)
+  expect_equal(pooled[fraction == 24L]$tis_reads, 12)
 })
 
 test_that("experiment register path logs abstentions and skips the shifted export", {
