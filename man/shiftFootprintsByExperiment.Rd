@@ -31,7 +31,8 @@ shiftFootprintsByExperiment(
   check.shifts = TRUE,
   plausible.offsets = shift_plausible_offsets(organism(df)),
   mito = check.shifts,
-  frame.only = shift_is_prokaryote(organism(df))
+  frame.only = shift_is_prokaryote(organism(df)),
+  method = c("legacy", "register")
 )
 }
 \arguments{
@@ -151,6 +152,12 @@ decisions are written to out.dir/shift_check.csv.}
 \item{frame.only}{logical, default \code{shift_is_prokaryote(organism(df))}. Frame-only correction
 in the check (no codon choice from 5' end start codon peaks, which do not identify the codon in
 MNase prokaryote libraries), see \code{\link{shift_check}}.}
+
+\item{method}{\code{"legacy"} (default) or \code{"register"}. The latter requires
+score-weighted CDS-body periodicity and agreeing single-nucleotide start and stop
+peaks across multiple loci. It always uses both anchors and is intended for
+libraries with a start-codon initiation peak and a last-sense-codon P-site peak
+at termination. See Details.}
 }
 \value{
 NULL (Objects are saved to out.dir/pshited/"name_pshifted.ofst",
@@ -168,6 +175,14 @@ will be replicates of reads starting at that position,
 score = 5 means 5 reads.\cr
 Remember that different species might have different default Ribosome
 read lengths, for human, mouse etc, normally around 27:30.
+}
+\details{
+With \code{method = "register"}, auto-detection is independent per
+library and uses the cytosolic register criteria, without the mitochondrial
+or sibling-consensus fallbacks. Explicit \code{shift.list} entries still
+take precedence. Libraries with no accepted offsets are skipped. With
+\code{log = TRUE}, the register diagnostics are saved as \code{"shift_register"}
+attributes in \code{shifting_table.rds}, including for skipped libraries.
 }
 \examples{
 df <- ORFik.template.experiment.zf()

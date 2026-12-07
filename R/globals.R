@@ -220,5 +220,7 @@ utils::globalVariables(c(
   "y",
   "zscore",
   # detect_ribo_orfs_single_cov, psr_index (detectRibosomeShifts_new)
-  "cds_p5", "cs", "ensembl_tx_name", "minus", "off", "tx", "w"
+  "cds_p5", "cs", "ensembl_tx_name", "minus", "off", "tx", "w",
+  # Register-based P-site detection
+  "locus", "p", "status", "stop_pos", "tis_offset"
 ))

@@ -161,8 +161,36 @@ shiftFootprints <- function(footprints, shifts, sort = TRUE) {
 #' @param frame.only logical, default FALSE. Passed to the check (see \code{\link{shift_check}}):
 #' TRUE corrects only the frame (no codon choice from 5' end start / stop codon peaks), use it for
 #' prokaryotes (\code{\link{shift_is_prokaryote}}).
+#' @param method \code{"legacy"} (default) or \code{"register"}. The latter requires
+#' score-weighted CDS-body periodicity and agreeing single-nucleotide start and stop
+#' peaks across multiple loci. It always uses both anchors and is intended for
+#' libraries with a start-codon initiation peak and a last-sense-codon P-site peak
+#' at termination. See Details.
+#' @details Register detection respects the transcript selection, \code{tx},
+#' \code{accepted.lengths} and \code{min_reads}. It uses all selected loci with
+#' an in-frame CDS and at least 20 bases upstream of the start in the supplied
+#' transcripts. The legacy peak, FFT, plotting and shift-check arguments do
+#' not tune this method. Candidate offsets are -18 through -6, require at least
+#' six remaining read bases, and match the dominant 5' phase between CDS
+#' positions 18 (inclusive) and CDS width minus 30 (exclusive), zero-based.
+#' A candidate at offset \eqn{o} predicts a TIS peak at \eqn{o} and a TTS peak
+#' at \eqn{o - 3}, relative to the first base of each codon.
+#'
+#' Register confidence is the minimum ratio to the evidence thresholds. The
+#' CDS body requires 200 reads, a dominant frame share of 0.55 and a 1.5-fold
+#' frame margin. At least three loci must individually favor that frame and
+#' they must represent at least half the loci with body reads. Each anchor
+#' requires 20 reads from at least three loci, with at most half the peak
+#' contributed by one locus. The peak must reach 2.5 times the mean of its two
+#' neighbors on either side and 1.25 times the same-phase runner-up. The TIS peak
+#' must also reach 1.25 times the median at same-phase TIS positions +15 to +30.
+#' Peak ratios use a denominator floor of one read. Both winners must agree
+#' and beat the other phases. No offset is returned for undecidable lengths.
 #' @return a data.table with lengths of footprints and their predicted
-#' coresponding offsets
+#' corresponding offsets. For \code{method = "register"}, the
+#' \code{"shift_register"} attribute contains diagnostics for every observed
+#' accepted read length, including confidence, anchor offsets and a reason
+#' for each undecidable call.
 #' @family pshifting
 #' @references https://bmcgenomics.biomedcentral.com/articles/10.1186/s12864-018-4912-6
 #' @importFrom IRanges quantile
@@ -212,9 +240,16 @@ detectRibosomeShifts <- function(footprints, txdb, start = TRUE, stop = FALSE,
   firstN = 150L, tx = NULL, min_reads = 1000, min_reads_TIS = 50, accepted.lengths = 26:34,
   heatmap = FALSE, must.be.periodic = TRUE, strict.fft = TRUE, verbose = FALSE,
   check.shifts = TRUE, plausible.offsets = shift_plausible_offsets(),
-  cds.frame = TRUE, frame.only = FALSE) {
+  cds.frame = TRUE, frame.only = FALSE, method = c("legacy", "register")) {
 
+  method <- match.arg(method)
   txdb <- loadTxdb(txdb)
+  if (method == "register") {
+    if (missing(txNames)) {
+      txNames <- filterTranscripts(txdb, minFiveUTR, minCDS, minThreeUTR, stopOnEmpty = FALSE)
+    }
+    return(detect_shift_register(footprints, txdb, txNames, tx, min_reads, accepted.lengths, verbose))
+  }
   cds <- loadRegion(txdb, part = "cds", names.keep = txNames)
   footprints <- fimport(footprints, cds)
 
@@ -390,6 +425,12 @@ detectRibosomeShifts <- function(footprints, txdb, start = TRUE, stop = FALSE,
 #' @param frame.only logical, default \code{shift_is_prokaryote(organism(df))}. Frame-only correction
 #' in the check (no codon choice from 5' end start codon peaks, which do not identify the codon in
 #' MNase prokaryote libraries), see \code{\link{shift_check}}.
+#' @details With \code{method = "register"}, auto-detection is independent per
+#' library and uses the cytosolic register criteria, without the mitochondrial
+#' or sibling-consensus fallbacks. Explicit \code{shift.list} entries still
+#' take precedence. Libraries with no accepted offsets are skipped. With
+#' \code{log = TRUE}, the register diagnostics are saved as \code{"shift_register"}
+#' attributes in \code{shifting_table.rds}, including for skipped libraries.
 #' @return NULL (Objects are saved to out.dir/pshited/"name_pshifted.ofst",
 #' wig, bedo or .bedo)
 #' @importFrom rtracklayer export.bed
@@ -430,7 +471,9 @@ shiftFootprintsByExperiment <- function(df,
                                         verbose = FALSE, check.shifts = TRUE,
                                         plausible.offsets = shift_plausible_offsets(organism(df)),
                                         mito = check.shifts,
-                                        frame.only = shift_is_prokaryote(organism(df))) {
+                                        frame.only = shift_is_prokaryote(organism(df)),
+                                        method = c("legacy", "register")) {
+  method <- match.arg(method)
   path <- out.dir
   dir.create(path, showWarnings = FALSE, recursive = TRUE)
   if (!dir.exists(path)) stop(paste("out.dir", out.dir, "does not exist!"))
@@ -451,12 +494,13 @@ shiftFootprintsByExperiment <- function(df,
     txdb <- tx <- txNames <- NULL
   } else {
     txdb <- loadTxdb(df)
-    tx <- loadRegion(txdb, part = "mrna")
-    txNames <- filterTranscripts(txdb, minFiveUTR, minCDS, minThreeUTR)
+    if (method == "legacy" || is.null(tx)) tx <- loadRegion(txdb, part = "mrna")
+    txNames <- filterTranscripts(txdb, minFiveUTR, minCDS, minThreeUTR,
+                                 stopOnEmpty = method == "legacy")
   }
 
 
-  if (check.shifts || mito) {
+  if (method == "legacy" && (check.shifts || mito)) {
     shifts <- shift_experiment_checked(df, rfpFiles, path, start, stop, top_tx, minFiveUTR, minCDS,
                                        minThreeUTR, firstN, min_reads, min_reads_TIS, accepted.lengths,
                                        output_format, heatmap, tx, shift.list, must.be.periodic, txNames,
@@ -470,7 +514,7 @@ shiftFootprintsByExperiment <- function(df,
                             accepted.lengths, output_format,
                             heatmap, tx, shift.list,
                             must.be.periodic, txNames, strict.fft,
-                            verbose = verbose
+                            verbose = verbose, method
                             ) {
       message(file)
       rfp <- fimport(file)
@@ -487,11 +531,16 @@ shiftFootprintsByExperiment <- function(df,
                                        heatmap = heatmap, tx = tx,
                                        must.be.periodic = must.be.periodic,
                                        strict.fft = strict.fft, verbose = verbose,
-                                       check.shifts = FALSE)
+                                       check.shifts = FALSE, method = method)
       }
 
+      if (method == "register" && nrow(shifts) == 0L) {
+        message("No register offsets accepted for ", basename(file), "; skipping export.")
+        return(shifts)
+      }
       shifted <- shiftFootprints(rfp, shifts)
-      name <- paste0(path, remove.file_ext(file, basename = TRUE))
+      name <- if (method == "register") file.path(path, remove.file_ext(file, basename = TRUE)) else
+        paste0(path, remove.file_ext(file, basename = TRUE))
       pshifts_export(shifted, name, df, output_format)
       return(shifts)
     }, path = path, df = df, start = start, stop = stop,
@@ -501,7 +550,7 @@ shiftFootprintsByExperiment <- function(df,
        accepted.lengths = accepted.lengths, output_format = output_format,
        heatmap = heatmap, must.be.periodic = must.be.periodic,
        strict.fft = strict.fft, verbose = verbose, tx = tx,
-       shift.list = shift.list, txNames = txNames, BPPARAM = BPPARAM)
+       shift.list = shift.list, txNames = txNames, method = method, BPPARAM = BPPARAM)
   }
   if (log) {
     fileConn<-file(paste0(path, "/pshifting_arguments.txt"), "w")
