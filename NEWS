@@ -1,3 +1,15 @@
+ORFik 1.29.31
+=============
+
+ENA url lookup survives a slow or failing ENA API
+-------------------------------------------------
+
+    o find_url_ebi() / find_url_ebi_safe() retry the ENA filereport call
+      (4 tries, 60 s timeout, backoff 5/10/20 s). On persistent failure they
+      return character() with a warning (stop.on.error = TRUE still errors),
+      so download.SRA() falls back to fastq-dump. An empty ENA answer no
+      longer errors on the missing column.
+
 ORFik 1.29.29
 =============
 

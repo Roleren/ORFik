@@ -443,8 +443,19 @@ find_url_ebi_safe <- function(accession, SRR = NULL, stop.on.error = FALSE,
   for (i in accession) {
     search_url <- paste0("https://www.ebi.ac.uk/ena/portal/api/filereport?accession=",
                          i, "&result=read_run&fields=", paste(fields, collapse = ","))
-    temp <- suppressWarnings(temp <- fread(search_url, header = TRUE))
-    a <- rbindlist(list(a, temp))
+    # A slow or failing ENA API must not kill the caller (2026-12-08, SRR31521213 timed out once):
+    # retry with backoff, then return no URLs so callers fall back to the NCBI route.
+    temp <- tryCatch(ebi_filereport(search_url), error = function(e) e)
+    if (inherits(temp, "error")) {
+      if (stop.on.error) stop(conditionMessage(temp))
+      warning("ENA filereport failed for ", i, " (", conditionMessage(temp),
+              "), returning no EBI urls", call. = FALSE)
+      return(character())
+    }
+    a <- rbindlist(list(a, temp), fill = TRUE)
+  }
+  if (!("run_accession" %in% colnames(a))) { # empty answer: no runs found
+    a <- data.table(run_accession = rep(NA_character_, nrow(a)))
   }
   if (!is.null(SRR)) {
     if (!all(SRR %in% a$run_accession)) {
@@ -453,13 +464,14 @@ find_url_ebi_safe <- function(accession, SRR = NULL, stop.on.error = FALSE,
     }
     a <- a[run_accession %in% SRR,]
   }
-  paths <- a[, colnames(a) == requested_format, with = FALSE][[1]]
-  paths <- as.character(paths)
-  paths <- paths[!is.na(paths) & paths != ""]
+  ebi_column <- function(format) {
+    if (!(format %in% colnames(a))) return(character())
+    paths <- as.character(a[[format]])
+    paths[!is.na(paths) & paths != ""]
+  }
+  paths <- ebi_column(requested_format)
   if (length(paths) == 0 && requested_format != fallback_format) {
-    paths <- a[, colnames(a) == fallback_format, with = FALSE][[1]]
-    paths <- as.character(paths)
-    paths <- paths[!is.na(paths) & paths != ""]
+    paths <- ebi_column(fallback_format)
   }
   if (length(paths) == 0) return(character())
   paths <- unlist(strsplit(paths, ";"))
@@ -468,6 +480,35 @@ find_url_ebi_safe <- function(accession, SRR = NULL, stop.on.error = FALSE,
     paths <- ebi_paths_to_ascp(paths)
   }
   return(paths)
+}
+
+#' Read an ENA portal filereport with retries
+#'
+#' @param url character, ENA portal API filereport url
+#' @param tries integer, number of attempts
+#' @param timeout numeric, seconds per attempt
+#' @param wait numeric, seconds before the 2nd attempt, doubled after each failure
+#' @return data.table of the report (empty for no hits)
+#' @keywords internal
+ebi_filereport <- function(url, tries = 4L, timeout = 60, wait = 5) {
+  withr::local_options(timeout = max(timeout, 1))
+  last <- NULL
+  for (k in seq_len(tries)) {
+    res <- tryCatch(ebi_filereport_read(url), error = function(e) e)
+    if (!inherits(res, "error")) return(res)
+    last <- res
+    if (k < tries) {
+      message("ENA filereport attempt ", k, "/", tries, " failed (",
+              conditionMessage(res), "), retrying in ", wait * 2^(k - 1), " s")
+      Sys.sleep(wait * 2^(k - 1))
+    }
+  }
+  stop("ENA filereport failed after ", tries, " attempts: ", conditionMessage(last),
+       call. = FALSE)
+}
+
+ebi_filereport_read <- function(url) {
+  suppressWarnings(fread(url, header = TRUE))
 }
 
 ebi_paths_to_ascp <- function(paths) {
