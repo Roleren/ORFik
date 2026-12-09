@@ -1241,9 +1241,32 @@ optimizedTranscriptLengths <- function(txdb, with.utr5_len = TRUE,
 optimizeTranscriptRegions <- function(txdb, base_path = optimized_txdb_path(txdb, create.dir = TRUE),
                                        regions = c("tx", "mrna", "leaders", "cds", "trailers", "ncRNA")) {
   message("Creating '.qs' speedup files for transcript regions")
+  oob_tx <- out_of_bounds_tx(loadRegion(txdb, "tx", by = "tx", skip.optimized = TRUE))
+  if (length(oob_tx) > 0) {
+    warning(length(oob_tx), " transcript(s) have exons outside the sequence bounds ",
+            "(e.g. gene wrapping the origin of a circular plasmid/chromosome), ",
+            "they are left out of the optimized regions: ",
+            paste(head(oob_tx, 5), collapse = ", "), if (length(oob_tx) > 5) ", ...")
+  }
   for (region in regions) {
-    save_RDSQS(loadRegion(txdb, region, by = "tx", skip.optimized = TRUE),
-               file = paste0(base_path, "_", region, ".qs"))
+    grl <- loadRegion(txdb, region, by = "tx", skip.optimized = TRUE)
+    grl <- grl[!(names(grl) %in% oob_tx)]
+    save_RDSQS(grl, file = paste0(base_path, "_", region, ".qs"))
   }
   return(invisible(NULL))
+}
+
+#' Names of transcripts with a range outside the sequence bounds
+#'
+#' Annotation of genes that wrap the origin of a circular sequence (GTF
+#' coordinates < 1 or > seqlength) can not be used for counting or coverage,
+#' and breaks downstream relist() calls.
+#' @param grl a GRangesList named by transcript, with seqlengths set.
+#' @return character vector of names (empty if none)
+#' @noRd
+out_of_bounds_tx <- function(grl) {
+  gr <- unlist(grl, use.names = TRUE)
+  sl <- seqlengths(grl)[as.character(seqnames(gr))]
+  bad <- start(gr) < 1L | (!is.na(sl) & end(gr) > sl)
+  unique(names(gr)[bad])
 }

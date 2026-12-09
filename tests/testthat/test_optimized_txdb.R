@@ -69,3 +69,11 @@ test_that("optimizeTranscriptRegions rebuilds from txdb, ignoring a stale cache"
                                                      regions = "cds"))
   expect_length(loadRegion(ref$db, "cds"), length(full))
 })
+
+test_that("out_of_bounds_tx finds transcripts outside sequence bounds", {
+  gr <- GenomicRanges::GRanges(c("a", "a", "a"), IRanges::IRanges(c(1, 90, -5), c(50, 120, 10)),
+                               "+", seqinfo = GenomeInfoDb::Seqinfo("a", 100))
+  grl <- GenomicRanges::split(gr, c("t1", "t2", "t3"))
+  expect_equal(sort(ORFik:::out_of_bounds_tx(grl)), c("t2", "t3"))
+  expect_length(ORFik:::out_of_bounds_tx(grl["t1"]), 0)
+})
