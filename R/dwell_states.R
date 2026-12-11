@@ -45,6 +45,10 @@ dwell_state_design <- function(orfs, faFile, tx = NULL, ramp_len = 30L, stop_ram
   orfs <- sortPerGroup(orfs)
   sense <- names(code)[code != "*"]; stops <- names(code)[code == "*"]
   lead <- integer(length(orfs))
+  # inner metadata columns (e.g. exon_rank of a txdb CDS) are dropped: the extended ranges have none, and a mix of
+  # NA / non-NA exon_rank breaks the sequence extraction
+  u <- unlist(orfs, use.names = FALSE); mcols(u) <- NULL
+  orfs <- relist(u, orfs)
   ext <- orfs
   if (!is.null(tx)) {
     tn <- txNames(orfs)
@@ -58,6 +62,7 @@ dwell_state_design <- function(orfs, faFile, tx = NULL, ramp_len = 30L, stop_ram
       if (length(e2) == sum(has)) {
         names(e2) <- names(orfs)[has]
         e2 <- sortPerGroup(e2)
+        u2 <- unlist(e2, use.names = FALSE); mcols(u2) <- NULL; e2 <- relist(u2, e2)
         ext[has] <- e2
         lead[which(has)[ok]] <- 1L
       }

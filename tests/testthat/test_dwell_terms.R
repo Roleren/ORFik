@@ -163,6 +163,10 @@ test_that("state design: #-1 with transcripts, start-stop ORFs", {
   sd <- dwell_state_design(cds, gu$fa, tx = tx)
   expect_true(all(sd$lead == 1L))
   expect_true(any(grepl("^#-1:", sd$levels$start)))
+  # txdb-like CDS with inner metadata (exon_rank), only some ORFs with a transcript: still works
+  u <- unlist(cds, use.names = FALSE); mcols(u)$exon_rank <- 2L; cds_m <- relist(u, cds)
+  sdm <- dwell_state_design(cds_m, gu$fa, tx = tx[1:3])
+  expect_equal(sum(sdm$lead), 3L)
   # a start-stop ORF (ATG TAA) gets the #& state
   orf <- GRangesList(s1 = GRanges("chrS", IRanges(start(cds[[1]])[1], width = 6), "+"))
   seq1 <- as.character(Biostrings::getSeq(Rsamtools::FaFile(gu$fa), orf[[1]]))
