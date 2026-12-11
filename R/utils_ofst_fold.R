@@ -225,6 +225,7 @@
   if (!is.null(fold_sel) && !keep_all_scores && isTRUE(controls$filter_input_summary))
     message("OFST removal summary (fold): per-input counts are not computed for pooled fold output; they are NA.")
   outputs <- chromosome_stats <- input_stats <- list()
+  .ofst_progress_phase("fold", length(leaves), before)
   for (i in seq_along(leaves)) {
     rows <- .ofst_read_part(leaves[[i]]$rows_path)
     folded <- .ofst_fold_mask(rows, keys, fold_sel)
@@ -263,6 +264,7 @@
     outputs[[i]] <- if (keep_all_scores) .ofst_leaf_output(dt, source_col, keys, lib_names, TRUE) else dt
     dt <- rows <- map <- NULL
     unlink(c(leaves[[i]]$data, leaves[[i]]$rows_path, leaves[[i]]$histogram, leaves[[i]]$group_histogram))
+    .ofst_progress_unit(i, rows = leaves[[i]]$rows)
   }
   message("OFST rescue (fold): assembling retained alignment rows; the final returned table must still fit in RAM.")
   result <- if (length(outputs)) data.table::rbindlist(outputs, use.names = TRUE, fill = TRUE) else staged$template

@@ -780,6 +780,12 @@ simpleLibs <- convertLibs
 #' semantics as in \code{\link{ofst_merge}}: unchanged inputs removed from the
 #' base before adding new libraries. Use the OFST store when a library was
 #' overwritten in place.
+#' @param progress_file character path or NULL. Default
+#' \code{file.path(out_dir, "Log.progress.tsv")}: a STAR-like progress log,
+#' started fresh by each call, with one line per finished merge unit of each
+#' output (label = output name, e.g. "all") and one "write" line per saved
+#' output; columns are described in \code{\link{ofst_merge}}. Follow it with
+#' \code{tail -f}. NULL disables it.
 #' @return Invisible NULL. Merged files contain the summed score and, if
 #' requested, individual library scores. Each output also has a companion
 #' \code{<output>.ofst.removal_summary.rds}, readable with \code{readRDS()}:
@@ -829,7 +835,8 @@ mergeLibs <- function(df, out_dir = file.path(libFolder(df), "ofst_merged"), mod
                       filter_tmpdir = out_dir, filter_fallback_dir = out_dir,
                       filter_input_summary = FALSE, filter_auto_memory = FALSE,
                       remove_softclips = FALSE, base = NULL, subtract = NULL,
-                      filter_method = "position") {
+                      filter_method = "position",
+                      progress_file = file.path(out_dir, "Log.progress.tsv")) {
   restore_rng <- .ofst_rng_restore()
   on.exit(restore_rng(), add = TRUE)
   if ((!is.null(base) || !is.null(subtract)) && (!identical(mode, "all") || !isFALSE(keep_all_scores)))
@@ -855,6 +862,8 @@ mergeLibs <- function(df, out_dir = file.path(libFolder(df), "ofst_merged"), mod
   if (!dir.exists(out_dir) || file.access(out_dir, 2L) != 0L)
     .ofst_abort("mergeLibs output directory '", out_dir, "' could not be created or is not writable.")
   .ofst_cleanup_stale_caches(out_dir)
+  restore_progress <- .ofst_progress_open(progress_file, label = "mergeLibs", truncate = TRUE)
+  on.exit(restore_progress(), add = TRUE)
 
   if (mode == "rep") {
     lib_names <- bamVarName(df, skip.libtype = FALSE, skip.replicate = TRUE)
@@ -872,6 +881,7 @@ mergeLibs <- function(df, out_dir = file.path(libFolder(df), "ofst_merged"), mod
     specific_paths <- filepaths[libs[[name]]]
     specific_names <- lib_names_full[libs[[name]]]
     save_path <- file.path(out_dir, paste0(name, ".ofst"))
+    if (.ofst_progress_active()) assign("label", name, envir = .ofst_progress_state)
     track_inputs <- mode == "all" && isFALSE(keep_all_scores) && !remove_softclips
     manifest <- NULL
     if (track_inputs) {
@@ -904,7 +914,9 @@ mergeLibs <- function(df, out_dir = file.path(libFolder(df), "ofst_merged"), mod
                          inputs = if (is.null(base)) added else rbind(base_inputs, added))
       }
     }
+    .ofst_progress_phase("write", 1L, nrow(dt))
     .ofst_save_merge(dt, save_path, manifest)
+    .ofst_progress_unit(basename(save_path), rows = nrow(dt))
     dt <- NULL
   }
   return(invisible(NULL))

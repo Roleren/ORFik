@@ -1,3 +1,13 @@
+ORFik 1.29.36
+=============
+
+    o mergeLibs() / ofst_merge(): STAR-like progress log (progress_file,
+      mergeLibs default <out_dir>/Log.progress.tsv, NULL disables): one
+      tab-separated line per finished merge unit (sorted merge, filter/fold
+      leaves, fold-units phases) and per output write, with unit i/N,
+      chromosomes, rows done/total, elapsed, rate and ETA. Written by the
+      parent as parallel units return; outputs unchanged.
+
 ORFik 1.29.35
 =============
 

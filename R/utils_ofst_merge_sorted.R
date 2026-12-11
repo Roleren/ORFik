@@ -191,7 +191,15 @@
   }
   # biggest units first, so parallel workers finish together
   order_units <- unit_rows_total[order(-rows)]$unit
-  parts <- if (workers > 1L) {
+  parts <- if (.ofst_progress_active()) {
+    # parent-side progress line per finished unit (input rows of the unit; no data kept)
+    .ofst_progress_phase("sorted_merge", n_units, sum(unit_rows_total$rows))
+    .ofst_progress_lapply(order_units, function(u) if (workers > 1L) tryCatch(merge_unit(u), error = function(e) e) else merge_unit(u),
+                          workers, function(i, r) {
+      u <- order_units[i]
+      .ofst_progress_unit(u, units$chr[units$unit == u], unit_rows_total$rows[unit_rows_total$unit == u])
+    })
+  } else if (workers > 1L) {
     parallel::mclapply(order_units, function(u) tryCatch(merge_unit(u), error = function(e) e),
                        mc.cores = workers, mc.preschedule = FALSE)
   } else lapply(order_units, merge_unit)
