@@ -348,3 +348,308 @@ List codon_dwell_counts_cpp(IntegerVector gene, IntegerVector tx, NumericVector 
   }
   return List::create(_["y"] = y, _["gene_total"] = gt);
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Generalised term kernel of dwell_terms_model(): profiled-gene Poisson evaluation (as codon_dwell_eval_cpp) for a
+// linear predictor built from "term columns" over a raw code matrix, plus an optional fixed offset per row.
+//
+// Term column t reads source column a_t (and optionally b_t) of codes and maps the code (pair) through a lookup
+// table to a level: level = lut_t[code_a] or lut_t[code_a * ncode + code_b], 0..L_t (0 = no effect).
+//  - one-hot column: parameter pstart_t + level - 1 for level > 0 (x = 1);
+//  - amplitude column: one parameter pstart_t with covariate x = ampval_t[level] (x = 0 -> no effect).
+// eta_i = offset_i + sum_t x_it * beta[param_it]. Pair terms (amino acid pairs), amino acid / codon main effects,
+// motif indicators, state / position terms and per-library amplitudes on consensus shapes are all term columns.
+// The Hessian is accumulated per pair of term columns into (L_t + 1) x (L_u + 1) slot blocks (amplitude columns
+// have one slot) per chunk of positions; levels are recomputed per chunk (no N x T level matrix is stored).
+// Returns gradient, hessian_raw, xp, score, deviance, null_deviance as codon_dwell_eval_cpp.
+struct DwellTerms {
+  int T, ncode;
+  std::vector<int> a, b, L, pstart;
+  std::vector<char> amp;
+  std::vector<const int*> lut;
+  std::vector<const double*> ampval;
+  std::vector<int> slots; // L_t + 1 (one-hot) or 2 (amplitude)
+};
+
+static DwellTerms dwell_terms_spec(List spec, int ncode, int ncol, int P) {
+  DwellTerms d;
+  IntegerVector a = spec["a"], b = spec["b"], L = spec["L"], ps = spec["pstart"];
+  LogicalVector amp = spec["amp"];
+  List lut = spec["lut"], av = spec["ampval"];
+  d.T = a.size(); d.ncode = ncode;
+  if (d.T < 1) stop("dwell_terms: no term columns");
+  for (int t = 0; t < d.T; t++) {
+    if (a[t] < 0 || a[t] >= ncol || b[t] >= ncol) stop("dwell_terms: source column out of bounds");
+    IntegerVector lt = lut[t];
+    const int need = b[t] >= 0 ? ncode * ncode : ncode;
+    if (lt.size() != need) stop("dwell_terms: lookup table of wrong size");
+    for (int j = 0; j < need; j++) if (lt[j] < 0 || lt[j] > L[t]) stop("dwell_terms: lookup level out of range");
+    d.a.push_back(a[t]); d.b.push_back(b[t]); d.L.push_back(L[t]); d.pstart.push_back(ps[t]);
+    d.amp.push_back(amp[t]); d.lut.push_back(INTEGER(lt));
+    if (amp[t]) {
+      NumericVector v = av[t];
+      if (v.size() != L[t] + 1) stop("dwell_terms: amplitude values of wrong size");
+      d.ampval.push_back(REAL(v));
+      if (ps[t] < 0 || ps[t] >= P) stop("dwell_terms: parameter index out of bounds");
+      d.slots.push_back(2);
+    } else {
+      d.ampval.push_back(nullptr);
+      if (ps[t] < 0 || ps[t] + L[t] > P) stop("dwell_terms: parameter index out of bounds");
+      d.slots.push_back(L[t] + 1);
+    }
+  }
+  return d;
+}
+
+// level and x of term t at design row r
+static inline void dwell_term_at(const DwellTerms& d, const unsigned char* cd, size_t NR, size_t r, int t,
+                                 int& slot, double& x) {
+  const int ca = cd[r + NR * d.a[t]];
+  const int lev = d.b[t] >= 0 ? d.lut[t][ca * d.ncode + cd[r + NR * d.b[t]]] : d.lut[t][ca];
+  if (d.amp[t]) { x = d.ampval[t][lev]; slot = x != 0 ? 1 : 0; }
+  else { slot = lev; x = lev > 0 ? 1.0 : 0.0; }
+}
+
+// [[Rcpp::export]]
+List dwell_terms_eval_cpp(RawMatrix codes, IntegerVector rows, NumericVector y, IntegerVector starts,
+                          NumericVector beta, List spec, int ncode, NumericVector offset,
+                          bool hessian = true, bool scores = false, int threads = 1) {
+  const int N = rows.size(), G = starts.size() - 1, P = beta.size();
+  const size_t NR = codes.nrow();
+  const DwellTerms d = dwell_terms_spec(spec, ncode, codes.ncol(), P);
+  const int T = d.T;
+  if (y.size() != N || G < 1 || starts[G] != N) stop("dwell_terms_eval_cpp: incompatible inputs");
+  const bool has_off = offset.size() > 0;
+  if (has_off && offset.size() != N) stop("dwell_terms_eval_cpp: offset must have one value per row");
+  const unsigned char* cd = RAW(codes);
+  const int* rw = INTEGER(rows);
+  const double* yy = REAL(y);
+  const double* bb = REAL(beta);
+  const double* of = has_off ? REAL(offset) : nullptr;
+  for (int i = 0; i < N; i++) if (rw[i] < 0 || (size_t)rw[i] >= NR) stop("dwell_terms_eval_cpp: row out of bounds");
+  // codes < ncode is validated once per design on the R side (udm_extend_design / udm_eval), not per evaluation
+  for (int g = 0; g < G; g++) if (starts[g + 1] < starts[g]) stop("dwell_terms_eval_cpp: starts must be increasing");
+#ifdef _OPENMP
+  const int nt = std::max(1, std::min(threads, omp_get_num_procs()));
+#else
+  const int nt = 1;
+#endif
+  std::vector<double> mu(N);
+  NumericMatrix xp(hessian ? P : 0, hessian ? G : 0);
+  NumericMatrix score(scores ? P : 0, scores ? G : 0);
+  double* xp_ptr = hessian ? REAL(xp) : nullptr;
+  double* score_ptr = scores ? REAL(score) : nullptr;
+  std::vector<std::vector<double>> grt(nt, std::vector<double>(P, 0.0));
+  std::vector<std::vector<double>> sgt(nt, std::vector<double>(P, 0.0));
+  double dev = 0, dev0 = 0;
+#ifdef _OPENMP
+  #pragma omp parallel for num_threads(nt) schedule(dynamic, 8) reduction(+:dev,dev0)
+#endif
+  for (int g = 0; g < G; g++) {
+#ifdef _OPENMP
+    const int tid = omp_get_thread_num();
+#else
+    const int tid = 0;
+#endif
+    const int a = starts[g], b = starts[g + 1], m = b - a;
+    if (m <= 0) continue;
+    double n = 0, mx = -INFINITY;
+    std::vector<double> ex(m);
+    std::vector<int> sl((size_t)m * T); std::vector<double> xx((size_t)m * T);
+    for (int i = a; i < b; i++) {
+      double v = has_off ? of[i] : 0; n += yy[i];
+      const size_t r = rw[i];
+      for (int t = 0; t < T; t++) {
+        int s; double x;
+        dwell_term_at(d, cd, NR, r, t, s, x);
+        sl[(size_t)(i - a) * T + t] = s; xx[(size_t)(i - a) * T + t] = x;
+        if (s) v += x * bb[d.pstart[t] + (d.amp[t] ? 0 : s - 1)];
+      }
+      ex[i - a] = v; mx = std::max(mx, v);
+    }
+    double z = 0;
+    for (int j = 0; j < m; j++) { ex[j] = std::exp(ex[j] - mx); z += ex[j]; }
+    double* xg = hessian ? xp_ptr + (size_t)g * P : nullptr;
+    double* sg = scores ? score_ptr + (size_t)g * P : sgt[tid].data();
+    if (!scores) std::fill(sgt[tid].begin(), sgt[tid].end(), 0.0);
+    for (int i = a; i < b; i++) {
+      const double p = ex[i - a] / z, yi = yy[i];
+      mu[i] = n * p;
+      if (yi > 0) {
+        dev += 2 * yi * (std::log(yi / n) - std::log(p));
+        dev0 += 2 * yi * std::log(yi * m / n);
+      }
+      const double s = yi - mu[i];
+      for (int t = 0; t < T; t++) {
+        const int sv = sl[(size_t)(i - a) * T + t];
+        if (sv) {
+          const double x = xx[(size_t)(i - a) * T + t];
+          const int id = d.pstart[t] + (d.amp[t] ? 0 : sv - 1);
+          if (hessian) xg[id] += p * x;
+          sg[id] += s * x;
+        }
+      }
+    }
+    double* gr = grt[tid].data();
+    for (int j = 0; j < P; j++) gr[j] += sg[j];
+    if (hessian) { const double sn = std::sqrt(n); for (int j = 0; j < P; j++) xg[j] *= sn; }
+  }
+  NumericVector grad(P);
+  for (int t = 0; t < nt; t++) for (int j = 0; j < P; j++) grad[j] += grt[t][j];
+  if (!hessian) {
+    return List::create(_["gradient"] = grad, _["score"] = score,
+                        _["deviance"] = dev, _["null_deviance"] = dev0);
+  }
+  // slot blocks per term pair (t >= u)
+  std::vector<size_t> boff; size_t tot = 0;
+  for (int t = 0; t < T; t++) for (int u = 0; u <= t; u++) { boff.push_back(tot); tot += (size_t)d.slots[t] * d.slots[u]; }
+  const int CH = 8192;
+  const int nch = (N + CH - 1) / CH;
+  std::vector<std::vector<double>> ht(nt);
+#ifdef _OPENMP
+  #pragma omp parallel num_threads(nt)
+#endif
+  {
+#ifdef _OPENMP
+    const int tid = omp_get_thread_num();
+#else
+    const int tid = 0;
+#endif
+    std::vector<double>& h = ht[tid];
+    h.assign(tot, 0.0);
+    std::vector<int> st((size_t)CH * T);
+    std::vector<double> sx((size_t)CH * T);
+#ifdef _OPENMP
+    #pragma omp for schedule(dynamic, 1)
+#endif
+    for (int ch = 0; ch < nch; ch++) {
+      const int a = ch * CH, b = std::min(N, a + CH), m = b - a;
+      for (int i = 0; i < m; i++) for (int t = 0; t < T; t++) {
+        int s; double x;
+        dwell_term_at(d, cd, NR, rw[a + i], t, s, x);
+        st[(size_t)t * CH + i] = s; sx[(size_t)t * CH + i] = x * (s ? 1.0 : 0.0);
+      }
+      const double* mc = mu.data() + a;
+      int pr = 0;
+      for (int t = 0; t < T; t++) for (int u = 0; u <= t; u++, pr++) {
+        double* blk = h.data() + boff[pr];
+        const int Bt = d.slots[t];
+        const int* stt = st.data() + (size_t)t * CH; const int* stu = st.data() + (size_t)u * CH;
+        const double* sxt = sx.data() + (size_t)t * CH; const double* sxu = sx.data() + (size_t)u * CH;
+        if (!d.amp[t] && !d.amp[u]) {
+          for (int i = 0; i < m; i++) blk[stu[i] * Bt + stt[i]] += mc[i];
+        } else {
+          for (int i = 0; i < m; i++) blk[stu[i] * Bt + stt[i]] += mc[i] * sxt[i] * sxu[i];
+        }
+      }
+    }
+  }
+  std::vector<double> h(tot, 0.0);
+  for (int t = 0; t < nt; t++) {
+    if (ht[t].size() != h.size()) continue;
+    for (size_t j = 0; j < h.size(); j++) h[j] += ht[t][j];
+  }
+  NumericMatrix H(P, P);
+  int pr = 0;
+  for (int t = 0; t < T; t++) for (int u = 0; u <= t; u++, pr++) {
+    const double* blk = h.data() + boff[pr];
+    const int Bt = d.slots[t], Bu = d.slots[u];
+    for (int su = 1; su < Bu; su++) for (int s1 = 1; s1 < Bt; s1++) {
+      const double v = blk[su * Bt + s1];
+      if (v == 0) continue;
+      const int r = d.pstart[t] + (d.amp[t] ? 0 : s1 - 1), c = d.pstart[u] + (d.amp[u] ? 0 : su - 1);
+      H(r, c) += v;
+      if (t != u) H(c, r) += v;
+    }
+  }
+  return List::create(_["gradient"] = grad, _["hessian_raw"] = H, _["xp"] = xp, _["score"] = score,
+                      _["deviance"] = dev, _["null_deviance"] = dev0);
+}
+
+// Per term column: positions and summed y per level over the selected rows (feature support / centring weights).
+// [[Rcpp::export]]
+List dwell_terms_level_counts_cpp(RawMatrix codes, IntegerVector rows, NumericVector y, List spec, int ncode,
+                                  int P) {
+  const int N = rows.size();
+  const size_t NR = codes.nrow();
+  const DwellTerms d = dwell_terms_spec(spec, ncode, codes.ncol(), P);
+  const unsigned char* cd = RAW(codes);
+  const int* rw = INTEGER(rows);
+  List nl(d.T), yl(d.T);
+  for (int t = 0; t < d.T; t++) {
+    NumericVector n(d.L[t] + 1), ys(d.L[t] + 1);
+    const int* lt = d.lut[t];
+    const int ca = d.a[t], cb = d.b[t];
+    for (int i = 0; i < N; i++) {
+      const size_t r = rw[i];
+      const int c1 = cd[r + NR * ca];
+      if (c1 >= ncode) stop("dwell_terms_level_counts_cpp: code >= ncode");
+      int lev;
+      if (cb >= 0) {
+        const int c2 = cd[r + NR * cb];
+        if (c2 >= ncode) stop("dwell_terms_level_counts_cpp: code >= ncode");
+        lev = lt[c1 * ncode + c2];
+      } else lev = lt[c1];
+      n[lev] += 1; ys[lev] += y[i];
+    }
+    nl[t] = n; yl[t] = ys;
+  }
+  return List::create(_["n"] = nl, _["y"] = yl);
+}
+
+// Elongation contributions of dwell_terms per codon row (dwell_terms_eta / state fit): rows grouped by ORF with consecutive
+// codon numbers. sidx: sense codon index 1..S (0 = not a sense codon of the ORF: stop / leader), orf: 1-based ORF per row,
+// cnum: P-site codon number, n: codons per ORF incl. the stop. The codon at offset o of row r is the ORF's codon
+// cnum + 1 + o if 1 <= that <= n - 1. main_off / main_val: per offset a vector of S values (aa + syn); pair_o1/o2, pair_M
+// (A x A, column-major), aai: amino acid index 1..A per sense codon; motifs: list of (type 0 = all offsets in set,
+// 1 = count of set members over offsets -> value per count 0..), offsets, set (logical per sense codon), values.
+// [[Rcpp::export]]
+List dwell_eta_rows_cpp(IntegerVector sidx, IntegerVector orf, IntegerVector cnum, IntegerVector n,
+                        IntegerVector main_off, List main_val, IntegerVector pair_o1, IntegerVector pair_o2,
+                        List pair_M, IntegerVector aai, int A, List motifs) {
+  const R_xlen_t N = sidx.size();
+  if (orf.size() != N || cnum.size() != N) stop("dwell_eta_rows_cpp: incompatible inputs");
+  const int G = n.size();
+  std::vector<R_xlen_t> first(G + 1, -1);
+  for (R_xlen_t i = 0; i < N; i++) { const int g = orf[i] - 1; if (g < 0 || g >= G) stop("orf out of range"); if (first[g] < 0) first[g] = i; }
+  NumericVector dm(N), dp(N), dmo(N);
+  const int S = aai.size();
+  auto cod = [&](R_xlen_t i, int o) -> int {
+    const int g = orf[i] - 1; const int t = cnum[i] + 1 + o;
+    if (t < 1 || t > n[g] - 1) return 0;
+    const R_xlen_t r = first[g] + (t - cnum[first[g]]);
+    if (r < 0 || r >= N || orf[r] != orf[i]) return 0;
+    const int c = sidx[r];
+    return (c >= 1 && c <= S) ? c : 0;
+  };
+  std::vector<const double*> mv; for (int k = 0; k < main_off.size(); k++) { NumericVector v = main_val[k]; if (v.size() != S) stop("main values"); mv.push_back(REAL(v)); }
+  std::vector<const double*> pm; for (int k = 0; k < pair_o1.size(); k++) { NumericVector v = pair_M[k]; if (v.size() != A * A) stop("pair matrix"); pm.push_back(REAL(v)); }
+  for (R_xlen_t i = 0; i < N; i++) {
+    double a = 0;
+    for (int k = 0; k < main_off.size(); k++) { const int c = cod(i, main_off[k]); if (c) a += mv[k][c - 1]; }
+    dm[i] = a;
+    double b = 0;
+    for (int k = 0; k < pair_o1.size(); k++) {
+      const int c1 = cod(i, pair_o1[k]); if (!c1) continue; const int c2 = cod(i, pair_o2[k]); if (!c2) continue;
+      b += pm[k][(aai[c1 - 1] - 1) + A * (aai[c2 - 1] - 1)];
+    }
+    dp[i] = b;
+  }
+  for (int m = 0; m < motifs.size(); m++) {
+    List mo = motifs[m];
+    const int type = as<int>(mo["type"]);
+    IntegerVector off = mo["offsets"]; LogicalVector set = mo["set"]; NumericVector val = mo["values"];
+    for (R_xlen_t i = 0; i < N; i++) {
+      if (type == 0) {
+        bool all = true;
+        for (int k = 0; k < off.size() && all; k++) { const int c = cod(i, off[k]); all = c && set[c - 1]; }
+        if (all) dmo[i] += val[0];
+      } else {
+        int cnt = 0;
+        for (int k = 0; k < off.size(); k++) { const int c = cod(i, off[k]); if (c && set[c - 1]) cnt++; }
+        if (cnt < val.size()) dmo[i] += val[cnt]; else dmo[i] += val[val.size() - 1];
+      }
+    }
+  }
+  return List::create(_["main"] = dm, _["pair"] = dp, _["motif"] = dmo);
+}

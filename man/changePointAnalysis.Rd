@@ -8,7 +8,7 @@ changePointAnalysis(
   x,
   feature = "start",
   max.pos = 40L,
-  interval = seq.int(15L, 23L),
+  interval = seq.int(16L, 22L),
   center.pos = 12,
   info = NULL,
   verbose = FALSE,
@@ -25,7 +25,7 @@ from -30 to 29 in p-shifting}
 \item{max.pos}{integer, default 40L, subset x to go from index 1 to max.pos,
 if tail is not relevant.}
 
-\item{interval}{integer vector, default seq.int(15L, 23L) (positions -16 to -8).
+\item{interval}{integer vector, default seq.int(16L, 22L) (positions -15 to -9).
 Indices of x (split points between the upstream and downstream windows) that are
 tested; only those in the frame class are used.}
 
@@ -55,7 +55,7 @@ The frame class should come from the CDS body (argument \code{frame}, as
 the dominant class of the first \code{max.pos} positions of x is used. That window is
 mostly 5' UTR and the initiation peak, so its class often differs from the CDS body
 (wrong-frame offsets in ORFik <= 1.29.22).\cr
-Split sites are positions -16 to -8 (default interval), where 0 is TIS.
+Split sites are positions -15 to -9 (default interval, two or three per frame class), where 0 is TIS.
 Up and downstream windows contain only positions of the same frame class, and only a
 rise counts (a drop in the profile is never chosen). A penalty for distance to the
 typical offset of the class (-12, -11 or -13) breaks near ties. If no split site gives

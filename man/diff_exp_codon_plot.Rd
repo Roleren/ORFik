@@ -54,6 +54,14 @@ Other codon:
 \code{\link{codon_usage}()},
 \code{\link{codon_usage_exp}()},
 \code{\link{codon_usage_plot}()},
-\code{\link{diff_exp_codon}()}
+\code{\link{diff_exp_codon}()},
+\code{\link{dwell_pairs}()},
+\code{\link{dwell_state_design}()},
+\code{\link{dwell_terms_counts}()},
+\code{\link{dwell_terms_eta}()},
+\code{\link{dwell_terms_model}()},
+\code{\link{dwell_terms_spread}()},
+\code{\link{dwell_terms_to_codon_table}()},
+\code{\link{dwell_terms_write}()}
 }
 \concept{codon}

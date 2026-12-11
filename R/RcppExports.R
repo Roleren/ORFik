@@ -45,6 +45,18 @@ codon_dwell_counts_cpp <- function(gene, tx, w, wy, ncodons, row_start, trim_sta
     .Call('_ORFik_codon_dwell_counts_cpp', PACKAGE = 'ORFik', gene, tx, w, wy, ncodons, row_start, trim_start, trim_end, nrow)
 }
 
+dwell_terms_eval_cpp <- function(codes, rows, y, starts, beta, spec, ncode, offset, hessian = TRUE, scores = FALSE, threads = 1L) {
+    .Call('_ORFik_dwell_terms_eval_cpp', PACKAGE = 'ORFik', codes, rows, y, starts, beta, spec, ncode, offset, hessian, scores, threads)
+}
+
+dwell_terms_level_counts_cpp <- function(codes, rows, y, spec, ncode, P) {
+    .Call('_ORFik_dwell_terms_level_counts_cpp', PACKAGE = 'ORFik', codes, rows, y, spec, ncode, P)
+}
+
+dwell_eta_rows_cpp <- function(sidx, orf, cnum, n, main_off, main_val, pair_o1, pair_o2, pair_M, aai, A, motifs) {
+    .Call('_ORFik_dwell_eta_rows_cpp', PACKAGE = 'ORFik', sidx, orf, cnum, n, main_off, main_val, pair_o1, pair_o2, pair_M, aai, A, motifs)
+}
+
 orfs_as_IRanges <- function(main_string, s, e, minimumLength) {
     .Call('_ORFik_orfs_as_IRanges', PACKAGE = 'ORFik', main_string, s, e, minimumLength)
 }

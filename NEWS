@@ -1,3 +1,41 @@
+ORFik 1.29.33
+=============
+
+Unified dwell model (dwell_terms): codon, amino acid, pair, motif and state terms
+----------------------------------------------------------------------------------
+
+    o New dwell_terms_model(): one hierarchical model of log ribosome dwell
+      time with the codon_dwell_model() estimator (profiled-gene
+      quasi-Poisson GLM, gene-clustered sandwich SEs), output as one long
+      table (dwell_terms: scope, library, stratum, window, term_class, term,
+      offsets, site, level1/2, estimate, se, amplitude, amplitude_se, n_obs,
+      weight, shrink, support, model_version, design_signature). Terms:
+      amino acid main effects + codon-within-amino-acid deviations per offset
+      (an exact reparameterisation of the codon fit; centring is frequency
+      weighted, so aa + syn equals the codon_dwell_model beta up to a
+      constant per offset), pairwise amino acid interactions for site pairs
+      (dwell_pairs(), default the 9 pairs in -3..+2; ridge-penalised cells
+      reported as pure interactions), named higher-order terms (PPP@-3,
+      PPP@-2, tunnel K/R and D/E counts), ribosome states at start / stop
+      (#-1, #, #+1, &-1, &, &+1 per start / stop codon, #& for start-stop
+      ORFs) with initiation and approach-to-stop ramps (dwell_state_design(),
+      log effects beyond the elongation prediction), read-level end bias as
+      technical rows. Library fits estimate one amplitude per pair block,
+      per named cell (default Pro-Pro, E-P:P-P) and per motif on consensus
+      shapes. Strata (elong / init_inhib: states only on a given elongation
+      prediction). Class shares of held-out deviance (precedence-constrained
+      Shapley and sequential) with shares = TRUE.
+    o New dwell_terms_counts() (+ method): pooled counts from parallel workers.
+    o New dwell_terms_eta(): the reference composition of dwell_terms into a
+      log rate per codon position (per-class columns); dwell_terms_spread()
+      (between-study / between-library SDs), dwell_terms_write() (references
+      layout, never touches the current symlink) and converters
+      dwell_terms_to_codon_table(), dwell_terms_to_coveragesim_dwell(),
+      dwell_terms_to_token_table().
+    o C++: generalised term kernel dwell_terms_eval_cpp (one-hot and
+      amplitude columns over code lookups, offsets), dwell_eta_rows_cpp.
+      codon_dwell() and codon_dwell_model() are unchanged.
+
 ORFik 1.29.32
 =============
 

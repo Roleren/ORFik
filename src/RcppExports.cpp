@@ -204,6 +204,65 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// dwell_terms_eval_cpp
+List dwell_terms_eval_cpp(RawMatrix codes, IntegerVector rows, NumericVector y, IntegerVector starts, NumericVector beta, List spec, int ncode, NumericVector offset, bool hessian, bool scores, int threads);
+RcppExport SEXP _ORFik_dwell_terms_eval_cpp(SEXP codesSEXP, SEXP rowsSEXP, SEXP ySEXP, SEXP startsSEXP, SEXP betaSEXP, SEXP specSEXP, SEXP ncodeSEXP, SEXP offsetSEXP, SEXP hessianSEXP, SEXP scoresSEXP, SEXP threadsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< RawMatrix >::type codes(codesSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type rows(rowsSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type y(ySEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type starts(startsSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type beta(betaSEXP);
+    Rcpp::traits::input_parameter< List >::type spec(specSEXP);
+    Rcpp::traits::input_parameter< int >::type ncode(ncodeSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type offset(offsetSEXP);
+    Rcpp::traits::input_parameter< bool >::type hessian(hessianSEXP);
+    Rcpp::traits::input_parameter< bool >::type scores(scoresSEXP);
+    Rcpp::traits::input_parameter< int >::type threads(threadsSEXP);
+    rcpp_result_gen = Rcpp::wrap(dwell_terms_eval_cpp(codes, rows, y, starts, beta, spec, ncode, offset, hessian, scores, threads));
+    return rcpp_result_gen;
+END_RCPP
+}
+// dwell_terms_level_counts_cpp
+List dwell_terms_level_counts_cpp(RawMatrix codes, IntegerVector rows, NumericVector y, List spec, int ncode, int P);
+RcppExport SEXP _ORFik_dwell_terms_level_counts_cpp(SEXP codesSEXP, SEXP rowsSEXP, SEXP ySEXP, SEXP specSEXP, SEXP ncodeSEXP, SEXP PSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< RawMatrix >::type codes(codesSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type rows(rowsSEXP);
+    Rcpp::traits::input_parameter< NumericVector >::type y(ySEXP);
+    Rcpp::traits::input_parameter< List >::type spec(specSEXP);
+    Rcpp::traits::input_parameter< int >::type ncode(ncodeSEXP);
+    Rcpp::traits::input_parameter< int >::type P(PSEXP);
+    rcpp_result_gen = Rcpp::wrap(dwell_terms_level_counts_cpp(codes, rows, y, spec, ncode, P));
+    return rcpp_result_gen;
+END_RCPP
+}
+// dwell_eta_rows_cpp
+List dwell_eta_rows_cpp(IntegerVector sidx, IntegerVector orf, IntegerVector cnum, IntegerVector n, IntegerVector main_off, List main_val, IntegerVector pair_o1, IntegerVector pair_o2, List pair_M, IntegerVector aai, int A, List motifs);
+RcppExport SEXP _ORFik_dwell_eta_rows_cpp(SEXP sidxSEXP, SEXP orfSEXP, SEXP cnumSEXP, SEXP nSEXP, SEXP main_offSEXP, SEXP main_valSEXP, SEXP pair_o1SEXP, SEXP pair_o2SEXP, SEXP pair_MSEXP, SEXP aaiSEXP, SEXP ASEXP, SEXP motifsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< IntegerVector >::type sidx(sidxSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type orf(orfSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type cnum(cnumSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type n(nSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type main_off(main_offSEXP);
+    Rcpp::traits::input_parameter< List >::type main_val(main_valSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type pair_o1(pair_o1SEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type pair_o2(pair_o2SEXP);
+    Rcpp::traits::input_parameter< List >::type pair_M(pair_MSEXP);
+    Rcpp::traits::input_parameter< IntegerVector >::type aai(aaiSEXP);
+    Rcpp::traits::input_parameter< int >::type A(ASEXP);
+    Rcpp::traits::input_parameter< List >::type motifs(motifsSEXP);
+    rcpp_result_gen = Rcpp::wrap(dwell_eta_rows_cpp(sidx, orf, cnum, n, main_off, main_val, pair_o1, pair_o2, pair_M, aai, A, motifs));
+    return rcpp_result_gen;
+END_RCPP
+}
 // orfs_as_IRanges
 S4 orfs_as_IRanges(std::string& main_string, const std::string s, const std::string e, int minimumLength);
 RcppExport SEXP _ORFik_orfs_as_IRanges(SEXP main_stringSEXP, SEXP sSEXP, SEXP eSEXP, SEXP minimumLengthSEXP) {
@@ -686,6 +745,9 @@ static const R_CallMethodDef CallEntries[] = {
     {"_ORFik_codon_dwell_map_cpp", (DL_FUNC) &_ORFik_codon_dwell_map_cpp, 13},
     {"_ORFik_codon_dwell_map_count_cpp", (DL_FUNC) &_ORFik_codon_dwell_map_count_cpp, 19},
     {"_ORFik_codon_dwell_counts_cpp", (DL_FUNC) &_ORFik_codon_dwell_counts_cpp, 9},
+    {"_ORFik_dwell_terms_eval_cpp", (DL_FUNC) &_ORFik_dwell_terms_eval_cpp, 11},
+    {"_ORFik_dwell_terms_level_counts_cpp", (DL_FUNC) &_ORFik_dwell_terms_level_counts_cpp, 6},
+    {"_ORFik_dwell_eta_rows_cpp", (DL_FUNC) &_ORFik_dwell_eta_rows_cpp, 12},
     {"_ORFik_orfs_as_IRanges", (DL_FUNC) &_ORFik_orfs_as_IRanges, 4},
     {"_ORFik_orfs_as_List", (DL_FUNC) &_ORFik_orfs_as_List, 4},
     {"_ORFik_findORFs_fasta", (DL_FUNC) &_ORFik_findORFs_fasta, 5},
