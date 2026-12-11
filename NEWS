@@ -1,3 +1,11 @@
+ORFik 1.29.34
+=============
+
+    o dwell_terms_model(cells = ): named pair cells as single indicator terms
+      (the lean model's Pro-Pro family, e.g. "E-P:P-P"), reported in class
+      pair; library fits get cell amplitudes on them. All-zero consensus
+      blocks get no amplitude column.
+
 ORFik 1.29.33
 =============
 

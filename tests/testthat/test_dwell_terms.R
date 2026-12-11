@@ -189,3 +189,19 @@ test_that("dwell_terms_counts: summed count objects give the pooled fit", {
   expect_equal(r2$estimate, r1$estimate, tolerance = 1e-10)
   expect_equal(r2$term, r1$term)
 })
+
+test_that("lean model: named pair cells as single terms, library amplitudes on them", {
+  lean <- fit_u(pool = TRUE, classes = c("main", "motifs", "states"), cells = c("E-P:P-P", "E-P:G-G"),
+                scope = "consensus:sim")
+  pc <- lean[term_class == "pair"]
+  expect_setequal(pc$term, c("E-P:P-P", "E-P:G-G"))
+  expect_lt(abs(pc[term == "E-P:P-P"]$estimate - M_ep[iP, iP]), 0.15)
+  expect_lt(abs(pc[term == "E-P:G-G"]$estimate - M_ep[iG, iG]), 0.15)
+  lib <- fit_u(reads = list(l1 = reads_u), consensus = lean, classes = c("main", "motifs", "states"))
+  am <- lib[term_class == "amplitude"]
+  expect_true(all(c("cell:E-P:P-P", "cell:E-P:G-G") %in% am$term))
+  expect_false(any(startsWith(am$term, "pair_block:")))
+  expect_lt(abs(am[term == "cell:E-P:P-P"]$amplitude - 1), 0.2)
+  e <- dwell_terms_eta(lib, setNames(gu$seqs[1:20], names(gu$cds)[1:20]), consensus = lean, window = "w3_1")
+  expect_true(any(e$dw_pair != 0))
+})

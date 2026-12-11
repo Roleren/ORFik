@@ -16,6 +16,7 @@ dwell_terms_model(
   motifs = c("PPP@-3", "PPP@-2", "tunnel_KR", "tunnel_DE"),
   consensus = NULL,
   named_cells = "E-P:P-P",
+  cells = character(),
   state_design = NULL,
   tx = NULL,
   state_window = NULL,
@@ -85,6 +86,11 @@ named list of integer offset vectors, default c("EPA", "w10_5").}
 (library fits: pairs and motifs as amplitudes on these shapes).}
 
 \item{named_cells}{character, pair cells with their own amplitude.}
+
+\item{cells}{character, named pair cells fitted as single indicator terms
+(the lean model's PP family, e.g. c("E-P:P-P", "E-P:P-G", "E-P:P-D",
+"P-A:P-P")), reported as class pair; in library fits they get amplitudes
+(cell:<label>). Use instead of pairs when the full pair blocks are not used.}
 
 \item{state_design}{NULL (built from the design CDSs, with tx if given) or
 a \code{\link{dwell_state_design}}.}

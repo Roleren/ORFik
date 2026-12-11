@@ -54,6 +54,10 @@
 #' @param consensus NULL (consensus / free fit) or consensus dwell_terms rows
 #' (library fits: pairs and motifs as amplitudes on these shapes).
 #' @param named_cells character, pair cells with their own amplitude.
+#' @param cells character, named pair cells fitted as single indicator terms
+#' (the lean model's PP family, e.g. c("E-P:P-P", "E-P:P-G", "E-P:P-D",
+#' "P-A:P-P")), reported as class pair; in library fits they get amplitudes
+#' (cell:<label>). Use instead of pairs when the full pair blocks are not used.
 #' @param state_design NULL (built from the design CDSs, with tx if given) or
 #' a \code{\link{dwell_state_design}}.
 #' @param tx NULL or transcripts, for the \code{#-1} state (leader codon).
@@ -97,7 +101,7 @@
 dwell_terms_model <- function(df = NULL, reads = NULL, design = NULL, cds = NULL, faFile = NULL,
                               windows = c("EPA", "w10_5"), classes = c("main", "pairs", "motifs", "states"),
                               pairs = dwell_pairs(), motifs = c("PPP@-3", "PPP@-2", "tunnel_KR", "tunnel_DE"),
-                              consensus = NULL, named_cells = "E-P:P-P",
+                              consensus = NULL, named_cells = "E-P:P-P", cells = character(),
                               state_design = NULL, tx = NULL, state_window = NULL,
                               elongation = TRUE, elong_terms = NULL, ramp = elongation,
                               pool = FALSE, scope = NULL, stratum = "elong",
@@ -184,7 +188,7 @@ dwell_terms_model <- function(df = NULL, reads = NULL, design = NULL, cds = NULL
   }
   if (length(reads) == 0) stop("No libraries left to fit")
   params <- list(model_version = DWELL_TERMS_VERSION, design = sig, windows = windows, classes = classes,
-                 pairs = pairs, motifs = motifs, named_cells = named_cells,
+                 pairs = pairs, motifs = motifs, named_cells = named_cells, cells = cells,
                  consensus = if (libmode) digest::digest(as.data.frame(consensus), algo = "xxhash64"),
                  elong_terms = if (!is.null(elong_terms)) digest::digest(as.data.frame(elong_terms), algo = "xxhash64"),
                  state = if (!is.null(state_design)) digest::digest(list(names(state_design$orfs), state_design$n,
@@ -219,7 +223,7 @@ dwell_terms_model <- function(df = NULL, reads = NULL, design = NULL, cds = NULL
     }
     sc <- if (!is.null(scope)) scope else if (pool) "consensus:pooled" else paste0("library:", nm)
     r <- tryCatch(udm_one(x, dx, state_design, nm, sc, stratum, windows, classes, pairs, motifs, consensus,
-                          named_cells, elongation, elong_terms, ramp, state_window, min_reads_gene, min_genes,
+                          named_cells, cells, elongation, elong_terms, ramp, state_window, min_reads_gene, min_genes,
                           heldout, ridge, pair_lambda, motif_lambda, shares, min_obs, end_bias, shifts, threads,
                           verbose, sig, key),
                   error = function(e) e)
@@ -251,7 +255,7 @@ udm_support <- function(tt, min_obs) {
 }
 
 udm_one <- function(inputs, dx, sd, library, scope, stratum, windows, classes, pairs, motifs, consensus, named_cells,
-                    elongation, elong_terms, ramp, state_window, min_reads_gene, min_genes, heldout, ridge,
+                    cells, elongation, elong_terms, ramp, state_window, min_reads_gene, min_genes, heldout, ridge,
                     pair_lambda, motif_lambda, shares, min_obs, end_bias, shifts, threads, verbose, sig, key) {
   t0 <- Sys.time()
   cc <- udm_counts(inputs, dx, sd, end_bias, shifts, threads)
@@ -273,11 +277,13 @@ udm_one <- function(inputs, dx, sd, library, scope, stratum, windows, classes, p
       mo <- if ("motifs" %in% classes && !libmode_of(consensus)) motifs else character()
       amp <- if (libmode_of(consensus) && any(c("pairs", "motifs") %in% classes)) {
         a <- udm_amp_from_consensus(consensus, dx, w, named_cells)
-        if (!"pairs" %in% classes) a$pairs <- a$cells <- list()
+        if (!"pairs" %in% classes) a$pairs <- list()
+        if (!any(c("pairs", "motifs") %in% classes)) a$cells <- list()
         if (!"motifs" %in% classes) a$motifs <- list()
         a
       }
-      mk <- function() udm_terms(dx, wo, "codon", pr, mo, amp)
+      ce <- if ("motifs" %in% classes && !libmode_of(consensus)) cells else character()
+      mk <- function() udm_terms(dx, wo, "codon", pr, mo, amp, cells = ce)
       tm <- mk()
       has_pair <- any(vapply(tm$terms, function(t) t$class == "pair", TRUE))
       lam <- pair_lambda[1]
@@ -306,7 +312,8 @@ udm_one <- function(inputs, dx, sd, library, scope, stratum, windows, classes, p
         s <- udm_class_shares(dx, wo, counts$y, keep_gene,
                               if ("pairs" %in% classes && !libmode_of(consensus)) pairs else list(),
                               if ("motifs" %in% classes && !libmode_of(consensus)) motifs else character(),
-                              ridge, if (is.na(fitw$lam)) pair_lambda[1] else fitw$lam, motif_lambda, threads)
+                              ridge, if (is.na(fitw$lam)) pair_lambda[1] else fitw$lam, motif_lambda, threads,
+                              cells = if ("motifs" %in% classes && !libmode_of(consensus)) cells else character())
         shares_l[[length(shares_l) + 1L]] <- cbind(base(w), s)
       }
     }

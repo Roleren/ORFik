@@ -95,7 +95,19 @@ udm_extend_design <- function(design) {
 # dx: extended design (udm_extend_design); wo: window offsets; main: "codon" (aa + syn), "aa" (amino acid only) or
 # "none"; pairs: list of offset pairs; motifs: motif names to fit as free terms; amp: NULL or list(pairs = list of
 # list(o1, o2, values = 401 level values (0 first)), cells = same with label, motifs = list(name, values)).
-udm_terms <- function(dx, wo, main = "codon", pairs = list(), motifs = character(), amp = NULL) {
+# cells: named pair cells fitted as single indicator terms ("E-P:P-P": Pro at E and Pro at P), the lean-model form of
+# the PP family (conditional on the main effects: "PP beyond Pro at E plus Pro at P").
+udm_parse_cell <- function(x, aa_levels) {
+  parts <- strsplit(x, ":")[[1]]
+  st <- regmatches(parts[1], regexpr("^([EPA]|[+-]?[0-9]+)", parts[1]))
+  rest <- substring(parts[1], nchar(st) + 2L)
+  so <- function(z) if (z %in% c("E", "P", "A")) c(E = -2L, P = -1L, A = 0L)[[z]] else as.integer(z)
+  aa2 <- strsplit(parts[2], "-")[[1]]
+  if (length(aa2) != 2 || !all(aa2 %in% aa_levels)) stop("bad cell label: ", x)
+  list(label = x, offsets = c(so(st), so(rest)), aa = aa2)
+}
+
+udm_terms <- function(dx, wo, main = "codon", pairs = list(), motifs = character(), amp = NULL, cells = character()) {
   S <- length(dx$sense); A <- length(dx$aa_levels)
   col_of <- function(o) dx$cols[match(o, dx$offsets)]
   tl <- list(); p <- 0L
@@ -117,6 +129,13 @@ udm_terms <- function(dx, wo, main = "codon", pairs = list(), motifs = character
   for (pr in pairs) {
     if (!all(pr %in% wo)) next
     add("pair", udm_pair_label(pr[1], pr[2]), pr, col_of(pr[1]), col_of(pr[2]), A * A, pair_lut)
+  }
+  for (cl in cells) {
+    x <- udm_parse_cell(cl, dx$aa_levels)
+    if (!all(x$offsets %in% wo)) next
+    hit <- outer(dx$aa == x$aa[1], dx$aa == x$aa[2], `&`)
+    add("cell", x$label, x$offsets, col_of(x$offsets[1]), col_of(x$offsets[2]), 1L, as.integer(t(hit)),
+        extra = list(labels = x$label, aa = x$aa))
   }
   for (m in dx$motifs) {
     if (!(m$name %in% motifs) || !all(m$offsets %in% wo)) next
@@ -258,8 +277,8 @@ udm_pen <- function(tm, active, ridge, pair_lambda, motif_lambda, amp_lambda = r
   for (t in tm$terms) cls[t$pstart + seq_len(if (t$amp) 1L else t$L)] <- t$class
   ca <- cls[active]
   rel <- ifelse(ca %in% c("codon", "aa_main"), ridge, ifelse(ca == "pair", pair_lambda,
-                ifelse(ca == "motif", motif_lambda, amp_lambda)))
-  grp <- match(ifelse(ca == "aa_main", "codon", ca), c("codon", "pair", "motif", "amplitude"))
+                ifelse(ca %in% c("motif", "cell"), motif_lambda, amp_lambda)))
+  grp <- match(ifelse(ca == "aa_main", "codon", ifelse(ca == "cell", "motif", ca)), c("codon", "pair", "motif", "amplitude"))
   # codon_dwell_model: one lambda from the mean information diagonal over ALL active parameters (main-only fits);
   # with several classes each class gets its own mean
   list(rel = rel, group = grp, class = ca)
@@ -386,6 +405,18 @@ udm_terms_table <- function(dx, tm, fit) {
                        site = "", level1 = t$labels[ok], level2 = NA_character_, n_obs = w[-1][ok],
                        weight = (w[-1] / sum(w))[ok], penalised = TRUE))
   }
+  # named cells (lean form): centred indicator, reported in class pair
+  for (j in which(vapply(tm$terms, function(t) t$class == "cell", TRUE))) {
+    t <- tm$terms[[j]]
+    w <- lc$n[[j]]
+    M <- matrix(0, 2L, P); M[2, t$pstart + 1L] <- 1
+    M <- sweep(M, 2, colSums(M * w) / sum(w))
+    if (w[2] > 0)
+      addrows(M[2, , drop = FALSE],
+              data.table(term_class = "pair", term = t$label, offsets = paste(t$offsets, collapse = ","),
+                         site = sub(":.*", "", t$label), level1 = t$aa[1], level2 = t$aa[2], n_obs = w[2],
+                         weight = w[2] / sum(w), penalised = TRUE))
+  }
   # amplitudes (library fits on consensus shapes): the parameter itself
   for (j in which(vapply(tm$terms, function(t) t$amp, TRUE))) {
     t <- tm$terms[[j]]
@@ -431,6 +462,16 @@ udm_amp_from_consensus <- function(cons, dx, window, named_cells = "E-P:P-P") {
   for (lab in unique(pr$site)) {
     x <- pr[pr$site == lab, ]
     of <- as.integer(strsplit(x$offsets[1], ",")[[1]])
+    if (nrow(x) < A * A / 2) {
+      # named-cell (lean) consensus: one amplitude per cell, value relative to the rest of the block
+      for (k in seq_len(nrow(x))) {
+        ci <- (match(x$level1[k], dx$aa_levels) - 1L) * A + match(x$level2[k], dx$aa_levels)
+        w_ref <- 1 - x$weight[k]
+        cv <- numeric(A * A + 1L); cv[1L + ci] <- x$estimate[k] + x$weight[k] * x$estimate[k] / w_ref
+        if (cv[1L + ci] != 0) out$cells[[length(out$cells) + 1L]] <- list(o1 = of[1], o2 = of[2], label = x$term[k], values = cv)
+      }
+      next
+    }
     v <- numeric(A * A + 1L)
     idx <- (match(x$level1, dx$aa_levels) - 1L) * A + match(x$level2, dx$aa_levels)
     v[1L + idx] <- x$estimate
@@ -442,7 +483,7 @@ udm_amp_from_consensus <- function(cons, dx, window, named_cells = "E-P:P-P") {
       cv <- numeric(A * A + 1L); cv[1L + ci] <- v[1L + ci]; v[1L + ci] <- 0
       if (any(cv != 0)) out$cells[[length(out$cells) + 1L]] <- list(o1 = of[1], o2 = of[2], label = nc, values = cv)
     }
-    out$pairs[[length(out$pairs) + 1L]] <- list(o1 = of[1], o2 = of[2], values = v)
+    if (any(v != 0)) out$pairs[[length(out$pairs) + 1L]] <- list(o1 = of[1], o2 = of[2], values = v)
   }
   mo <- cons[cons$term_class == "motif", ]
   for (m in dx$motifs) {
@@ -459,12 +500,13 @@ udm_amp_from_consensus <- function(cons, dx, window, named_cells = "E-P:P-P") {
 
 # ---- class shares (O3): sequential and precedence-constrained Shapley of held-out deviance ---------------------------
 udm_class_shares <- function(dx, wo, counts_y, keep_gene, pairs, motifs, ridge, pair_lambda, motif_lambda,
-                             threads = 1L) {
-  cls <- c("syn", if (length(pairs)) "pair", if (length(motifs)) "motif")
+                             threads = 1L, cells = character()) {
+  cls <- c("syn", if (length(pairs)) "pair", if (length(motifs) || length(cells)) "motif")
   val <- function(set) {
     tm <- udm_terms(dx, wo, main = if ("syn" %in% set) "codon" else "aa",
                     pairs = if ("pair" %in% set) pairs else list(),
-                    motifs = if ("motif" %in% set) motifs else character())
+                    motifs = if ("motif" %in% set) motifs else character(),
+                    cells = if ("motif" %in% set) cells else character())
     f <- udm_fit(dx, tm, counts_y, keep_gene, ridge, pair_lambda, motif_lambda, threads, heldout = TRUE, se = FALSE)
     f$heldout_deviance_explained
   }
