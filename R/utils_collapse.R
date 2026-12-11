@@ -228,6 +228,16 @@ collapse.by.scores <- function(x) {
 #' from the base and all added paths. Scores must be finite and non-negative;
 #' subtraction aborts if a base score would become negative. Rows whose final
 #' score is zero are dropped. Use the OFST store for in-place replacements.
+#' @param progress_file character path or NULL (default). A STAR-like progress
+#' log (tab separated, header + one line per finished merge unit, appended):
+#' time, label, phase ("sorted_merge", "filter", "fold", "fold_exchange",
+#' "fold_units", "fold_apply", "write"), unit (finished units) of n_units,
+#' unit_id, chromosomes of the unit, rows_done / rows_total (input rows of the
+#' finished units for the sorted merge, distinct merged rows when filtering),
+#' elapsed_s, rate_rows_per_s and eta_s (seconds, from the phase start).
+#' Lines are written by the parent process as parallel units return. NULL
+#' writes nothing here, but keeps a log opened by \code{mergeLibs}. Outputs
+#' do not depend on logging.
 #' @details Chromosome and strand columns may be character or factor, including
 #' different factor levels in different files. Factors are retained internally
 #' to reduce memory use. Coordinates must be integer-valued and fit in a 32-bit
@@ -282,9 +292,14 @@ ofst_merge <- function(file_paths,
                        filter_chunk_rows = 5e6, filter_tmpdir = tempdir(),
                        filter_fallback_dir = NULL, filter_input_summary = FALSE,
                        filter_auto_memory = FALSE, remove_softclips = FALSE,
-                       base = NULL, subtract = NULL, filter_method = "position") {
+                       base = NULL, subtract = NULL, filter_method = "position",
+                       progress_file = NULL) {
   restore_rng <- .ofst_rng_restore()
   on.exit(restore_rng(), add = TRUE)
+  if (!is.null(progress_file)) {
+    restore_progress <- .ofst_progress_open(progress_file, label = "ofst_merge")
+    on.exit(restore_progress(), add = TRUE)
+  }
   if (!is.character(file_paths) || !is.null(dim(file_paths)) || !length(file_paths) ||
       anyNA(file_paths) || any(!nzchar(file_paths)))
     stop("file_paths must be a non-empty character vector without missing or empty paths.")

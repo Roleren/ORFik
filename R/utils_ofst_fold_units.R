@@ -17,13 +17,23 @@
   e
 }
 
-.ofst_fold_units_lapply <- function(x, fun, workers) {
+# progress: NULL, or list(phase, rows = rows per element, chr = function(element, result)) for the
+# merge progress log (one parent-side line per finished element; see utils_ofst_progress.R).
+.ofst_fold_units_lapply <- function(x, fun, workers, progress = NULL) {
   workers <- max(1L, min(as.integer(workers), length(x)))
-  if (workers <= 1L || .Platform$OS.type != "unix") return(lapply(x, fun))
-  res <- parallel::mclapply(x, function(i) {
+  log <- !is.null(progress) && .ofst_progress_active()
+  if (log) {
+    .ofst_progress_phase(progress$phase, length(x), sum(progress$rows))
+    on_done <- function(i, r) .ofst_progress_unit(i, progress$chr(x[[i]], r), progress$rows[i])
+  }
+  if (workers <= 1L || .Platform$OS.type != "unix")
+    return(if (log) .ofst_progress_lapply(x, fun, 1L, on_done) else lapply(x, fun))
+  worker <- function(i) {
     data.table::setDTthreads(1L); fst::threads_fst(1L)
     tryCatch(fun(i), error = function(e) structure(list(message = conditionMessage(e)), class = "ofst_unit_error"))
-  }, mc.cores = workers, mc.preschedule = FALSE)
+  }
+  res <- if (log) .ofst_progress_lapply(x, worker, workers, on_done) else
+    parallel::mclapply(x, worker, mc.cores = workers, mc.preschedule = FALSE)
   bad <- vapply(res, function(r) inherits(r, "ofst_unit_error") || inherits(r, "try-error") || is.null(r), NA)
   if (any(bad)) {
     r <- res[[which(bad)[1L]]]
@@ -216,11 +226,14 @@
   message("OFST fold units: ", length(file_paths), " inputs, ", .ofst_number(sum(plan$rows)), " rows, ",
           sum(plan$bins), " units (", nrow(plan), " chromosomes); exchange with ", workers, " workers.")
   ex <- data.table::rbindlist(.ofst_fold_units_lapply(seq_along(file_paths), function(i)
-    .ofst_fold_units_exchange(i, file_paths[i], keys, plan, dirs, chunk_rows, strip, floor_bytes), workers))
+    .ofst_fold_units_exchange(i, file_paths[i], keys, plan, dirs, chunk_rows, strip, floor_bytes), workers,
+    progress = list(phase = "fold_exchange", rows = as.double(row_counts), chr = function(i, r) basename(file_paths[i]))))
   message("OFST fold units: exchange done (", ex[, sum(slices)], " slices) in ",
           round(as.numeric(difftime(Sys.time(), t0, units = "mins")), 1), " min; unit pass with ", apply_workers, " workers.")
   units <- seq_len(sum(plan$bins))
-  leaves <- .ofst_fold_units_lapply(units, function(u) .ofst_fold_units_pass1(u, keys, scratch, dirs), apply_workers)
+  unit_plan <- plan[rep(seq_len(nrow(plan)), plan$bins), .(chr, rows = rows / bins)]
+  leaves <- .ofst_fold_units_lapply(units, function(u) .ofst_fold_units_pass1(u, keys, scratch, dirs), apply_workers,
+    progress = list(phase = "fold_units", rows = unit_plan$rows, chr = function(u, r) unit_plan$chr[u]))
   leaves <- leaves[!vapply(leaves, is.null, NA)]
   before <- sum(vapply(leaves, `[[`, 0, "rows"))
   keys_before <- sum(vapply(leaves, `[[`, 0, "keys_n"))
@@ -244,7 +257,9 @@
     message("OFST filtering (fold units): fold cutoff ", fold_sel$value,
             if (!is.null(remove_sel)) paste0("; fallback removes ", .ofst_number(remove_sel$count), " rows (cutoff ", remove_sel$value, ")"), ".")
   }
-  outs <- .ofst_fold_units_lapply(leaves, function(leaf) .ofst_fold_units_apply(leaf, keys, fold_sel, remove_sel, scratch), apply_workers)
+  outs <- .ofst_fold_units_lapply(leaves, function(leaf) .ofst_fold_units_apply(leaf, keys, fold_sel, remove_sel, scratch), apply_workers,
+    progress = list(phase = "fold_apply", rows = vapply(leaves, `[[`, 0, "rows"),
+                    chr = function(leaf, r) if (is.list(r) && is.character(r$chr)) r$chr else character()))
   message("OFST fold units: assembling ", .ofst_number(sum(vapply(outs, `[[`, 0, "rows"))), " rows.")
   chrs <- sort(unique(vapply(outs, `[[`, "", "chr")))
   parts <- lapply(chrs, function(ch) {

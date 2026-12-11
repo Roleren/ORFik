@@ -460,6 +460,7 @@
       controls$filter_chunk_rows, scratch, leaves, selection,
       remove_softclips = isTRUE(controls$remove_softclips))
   outputs <- chromosome_stats <- input_stats <- list()
+  .ofst_progress_phase("filter", length(leaves), before)
   for (i in seq_along(leaves)) {
     p <- .ofst_read_part(leaves[[i]]$positions)
     removed <- if (is.null(selection)) rep(FALSE, nrow(p)) else .ofst_removal_mask(p, selection)
@@ -480,6 +481,7 @@
     outputs[[i]] <- if (keep_all_scores) .ofst_leaf_output(dt, source_col, keys, lib_names, TRUE) else dt
     dt <- p <- NULL
     unlink(c(leaves[[i]]$data, leaves[[i]]$positions, leaves[[i]]$histogram))
+    .ofst_progress_unit(i, rows = leaves[[i]]$rows)
   }
   message("OFST rescue: assembling retained alignment rows; the final returned table must still fit in RAM.")
   result <- if (length(outputs)) data.table::rbindlist(outputs, use.names = TRUE, fill = TRUE) else staged$template

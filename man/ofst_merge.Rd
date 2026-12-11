@@ -24,7 +24,8 @@ ofst_merge(
   remove_softclips = FALSE,
   base = NULL,
   subtract = NULL,
-  filter_method = "position"
+  filter_method = "position",
+  progress_file = NULL
 )
 }
 \arguments{
@@ -147,6 +148,17 @@ Combine with \code{remove_softclips = TRUE} (applied first, when inputs are
 read) to collapse soft-clip variants without moving any read.
 The removal summary then reports rows_folded, score_moved and
 rows_removed_fallback.}
+
+\item{progress_file}{character path or NULL (default). A STAR-like progress
+log (tab separated, header + one line per finished merge unit, appended):
+time, label, phase ("sorted_merge", "filter", "fold", "fold_exchange",
+"fold_units", "fold_apply", "write"), unit (finished units) of n_units,
+unit_id, chromosomes of the unit, rows_done / rows_total (input rows of the
+finished units for the sorted merge, distinct merged rows when filtering),
+elapsed_s, rate_rows_per_s and eta_s (seconds, from the phase start).
+Lines are written by the parent process as parallel units return. NULL
+writes nothing here, but keeps a log opened by \code{mergeLibs}. Outputs
+do not depend on logging.}
 }
 \value{
 a data.table of merged result, it is merged on all columns except "score".

@@ -25,7 +25,8 @@ mergeLibs(
   remove_softclips = FALSE,
   base = NULL,
   subtract = NULL,
-  filter_method = "position"
+  filter_method = "position",
+  progress_file = file.path(out_dir, "Log.progress.tsv")
 )
 }
 \arguments{
@@ -160,6 +161,13 @@ Combine with \code{remove_softclips = TRUE} (applied first, when inputs are
 read) to collapse soft-clip variants without moving any read.
 The removal summary then reports rows_folded, score_moved and
 rows_removed_fallback.}
+
+\item{progress_file}{character path or NULL. Default
+\code{file.path(out_dir, "Log.progress.tsv")}: a STAR-like progress log,
+started fresh by each call, with one line per finished merge unit of each
+output (label = output name, e.g. "all") and one "write" line per saved
+output; columns are described in \code{\link{ofst_merge}}. Follow it with
+\code{tail -f}. NULL disables it.}
 }
 \value{
 Invisible NULL. Merged files contain the summed score and, if
