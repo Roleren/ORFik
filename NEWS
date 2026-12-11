@@ -1,3 +1,10 @@
+ORFik 1.29.37
+=============
+
+    o dwell_state_design(): drops inner metadata columns of the ORFs (txdb
+      CDS exon_rank) so transcripts (tx =, #-1 leader codon) work on real
+      annotations where only some ORFs have a transcript.
+
 ORFik 1.29.36
 =============
 
