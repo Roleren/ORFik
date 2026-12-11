@@ -223,7 +223,11 @@ choros: https://doi.org/10.1101/2023.02.16.528794 (PMID 36865295)
 \seealso{
 Other codon: 
 \code{\link{codon_dwell_design}()},
+\code{\link{codon_dwell_design_cached}()},
+\code{\link{codon_dwell_design_signature}()},
+\code{\link{codon_dwell_model}()},
 \code{\link{codon_dwell_plot}()},
+\code{\link{codon_dwell_windows}()},
 \code{\link{codon_register_ok}()},
 \code{\link{codon_usage}()},
 \code{\link{codon_usage_exp}()},

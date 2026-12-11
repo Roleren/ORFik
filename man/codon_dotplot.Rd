@@ -51,7 +51,11 @@ https://doi.org/10.1016/j.ymeth.2021.10.004
 Other codon: 
 \code{\link{codon_dwell}()},
 \code{\link{codon_dwell_design}()},
+\code{\link{codon_dwell_design_cached}()},
+\code{\link{codon_dwell_design_signature}()},
+\code{\link{codon_dwell_model}()},
 \code{\link{codon_dwell_plot}()},
+\code{\link{codon_dwell_windows}()},
 \code{\link{codon_register_ok}()},
 \code{\link{codon_usage}()},
 \code{\link{codon_usage_exp}()},

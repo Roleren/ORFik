@@ -1,3 +1,36 @@
+ORFik 1.29.32
+=============
+
+Merged codon dwell model: all windows, switchable features, cache
+-----------------------------------------------------------------
+
+    o New codon_dwell_model(): the codon_dwell() estimator (profiled-gene
+      quasi-Poisson GLM) run once per library for several offset windows
+      from ONE pass over the P-sites (default windows "EPA" = -2..0 and
+      "w10_5" = -10..+5, the codon dwell atlas contract; each window is its
+      own fit on the same codon positions and genes). Switches: genes (a
+      pre-subset transcript table, e.g. primary isoforms), transcript-table
+      P-site input (columns tx, pos, score), mapper ("unique" / "all" P-site
+      files of an experiment), end_bias (read-level stage of codon_dwell,
+      off by default), aa ("layer": amino acid effect + synonymous deviation
+      per offset; "fit": also an amino acid one-hot fit), pool (one fit of
+      summed counts), heldout (on by default), ridge (default 1e-6 relative,
+      with step-halving line search, so codons with almost no information
+      cannot diverge; ridge = 0 reproduces codon_dwell()) and a quality flag
+      (not converged or max |beta| > 5 -> "fit"). Output adds window and
+      se_ref (SE of the contrast to the first sense codon, the atlas file
+      convention); se stays the sum-to-zero SE.
+    o Cache (cache_dir): per-library results keyed on the input file (path,
+      size, modification time), the design signature, the model version and
+      every parameter that changes the result; only changed libraries are
+      refitted. New codon_dwell_design_cached() (key: CDS ranges, fasta
+      path/size/mtime, design parameters) and codon_dwell_design_signature().
+    o Speed: P-site files (ofst / fst) are read with fst directly (no
+      GRanges) and mapped + counted in one C++ pass; the held-out training fit
+      takes chord steps from the full fit's information matrix. The C++
+      kernels take a column subset of the design (windows share one design).
+      codon_dwell() results are unchanged.
+
 ORFik 1.29.31
 =============
 

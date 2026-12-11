@@ -7,6 +7,22 @@
 #endif
 using namespace Rcpp;
 
+// 0-based column subset of a codes matrix (all columns when cols_ is NULL), checked.
+static std::vector<int> codon_dwell_cols(Nullable<IntegerVector> cols_, int ncol) {
+  std::vector<int> col;
+  if (cols_.isNull()) {
+    for (int k = 0; k < ncol; k++) col.push_back(k);
+  } else {
+    IntegerVector cv(cols_);
+    for (int k = 0; k < cv.size(); k++) {
+      if (cv[k] == NA_INTEGER || cv[k] < 0 || cv[k] >= ncol) stop("codon_dwell: column index out of bounds");
+      col.push_back(cv[k]);
+    }
+  }
+  if (col.empty()) stop("codon_dwell: no columns");
+  return col;
+}
+
 // Profiled-gene Poisson (conditional multinomial within gene) evaluation for codon_dwell().
 //
 // Model: E[y_gi] = mu_g * exp(eta_gi), eta_gi = sum_k beta[nf * k + c_ik - 1] (c_ik = 0 is the reference codon of
@@ -24,11 +40,15 @@ using namespace Rcpp;
 // deviance and null (uniform within gene) deviance.
 // threads: OpenMP threads (genes in parallel for the gradient/scores, chunks of positions for the Hessian; each thread
 // keeps its own accumulators, summed at the end, so results do not depend on the thread count beyond rounding).
+// cols_: optional 0-based columns of codes used as the offsets of this fit (default all), so several windows can be
+// fitted from one design without copying codes.
 // [[Rcpp::export]]
 List codon_dwell_eval_cpp(RawMatrix codes, IntegerVector rows, NumericVector y,
                           IntegerVector starts, NumericVector beta, int nf,
-                          bool hessian = true, bool scores = false, int threads = 1) {
-  const int N = rows.size(), K = codes.ncol(), G = starts.size() - 1;
+                          bool hessian = true, bool scores = false, int threads = 1,
+                          Nullable<IntegerVector> cols_ = R_NilValue) {
+  const std::vector<int> col = codon_dwell_cols(cols_, codes.ncol());
+  const int N = rows.size(), K = col.size(), G = starts.size() - 1;
   const int P = nf * K;
   const size_t NR = codes.nrow();
   if (y.size() != N || beta.size() != P || G < 1 || starts[G] != N)
@@ -73,7 +93,7 @@ List codon_dwell_eval_cpp(RawMatrix codes, IntegerVector rows, NumericVector y,
       double v = 0; n += yy[i];
       const size_t r = rw[i];
       for (int k = 0; k < K; k++) {
-        unsigned char c = cd[r + NR * k];
+        unsigned char c = cd[r + NR * col[k]];
         cc[(size_t)i * K + k] = c;
         if (c) v += bb[nf * k + c - 1];
       }
@@ -167,8 +187,10 @@ List codon_dwell_eval_cpp(RawMatrix codes, IntegerVector rows, NumericVector y,
 // gives a second summed count (used for the start values: expected counts under uniform density within gene).
 // [[Rcpp::export]]
 List codon_dwell_feature_counts_cpp(RawMatrix codes, IntegerVector rows, NumericVector y, int nf,
-                                    Nullable<NumericVector> y2_ = R_NilValue, int threads = 1) {
-  const int N = rows.size(), K = codes.ncol();
+                                    Nullable<NumericVector> y2_ = R_NilValue, int threads = 1,
+                                    Nullable<IntegerVector> cols_ = R_NilValue) {
+  const std::vector<int> col = codon_dwell_cols(cols_, codes.ncol());
+  const int N = rows.size(), K = col.size();
   const size_t NR = codes.nrow();
   if (y.size() != N) stop("codon_dwell_feature_counts_cpp: incompatible inputs");
   NumericVector y2v;
@@ -189,7 +211,7 @@ List codon_dwell_feature_counts_cpp(RawMatrix codes, IntegerVector rows, Numeric
   #pragma omp parallel for num_threads(nt) schedule(dynamic, 1)
 #endif
   for (int k = 0; k < K; k++) {
-    const unsigned char* ck = cd + NR * k;
+    const unsigned char* ck = cd + NR * col[k];
     double* nk = np + (size_t)(nf + 1) * k; double* yk = yp + (size_t)(nf + 1) * k;
     double* y2k = has2 ? y2p + (size_t)(nf + 1) * k : nullptr;
     for (int i = 0; i < N; i++) {
@@ -215,19 +237,17 @@ NumericVector codon_dwell_tabulate_cpp(IntegerVector bin, NumericVector w, int n
 // P-site -> CDS lookup for codon_dwell_map(): per read (chromosome index into the read seqlevels, strand 1 "+",
 // 2 "-", 3 "*" = both, position = start, or end on "-"), find the CDS exon containing it in every layer of
 // non-overlapping exons (keys chromosome-strand id * 2^32 + position, sorted within layer; layer_end = cumulative
-// layer sizes). A per layer and strand hint makes position-sorted reads mostly O(1). Returns, per hit, the read
-// index (1-based), CDS index (gene) and the 1-based position in the CDS (tx).
-// [[Rcpp::export]]
-List codon_dwell_map_cpp(IntegerVector chr, IntegerVector strand, IntegerVector start, IntegerVector end,
-                         IntegerVector lvmap, NumericVector key_start, NumericVector key_end,
-                         IntegerVector layer_end, IntegerVector ex_start, IntegerVector ex_end,
-                         LogicalVector ex_minus, IntegerVector ex_gene, IntegerVector ex_tx0) {
+// layer sizes). A per layer and strand hint makes position-sorted reads mostly O(1). emit(read index 0-based,
+// CDS index 1-based, 1-based position in the CDS) is called per hit, in read order.
+template <class F>
+static void codon_dwell_lookup(IntegerVector chr, IntegerVector strand, IntegerVector start, IntegerVector end,
+                               IntegerVector lvmap, NumericVector key_start, NumericVector key_end,
+                               IntegerVector layer_end, IntegerVector ex_start, IntegerVector ex_end,
+                               LogicalVector ex_minus, IntegerVector ex_gene, IntegerVector ex_tx0, F emit) {
   const R_xlen_t n = chr.size();
   const int NL = layer_end.size();
   const double* ks = REAL(key_start); const double* ke = REAL(key_end);
   if (strand.size() != n || start.size() != n || end.size() != n) stop("codon_dwell_map_cpp: incompatible inputs");
-  std::vector<int> qo, go, to;
-  qo.reserve(n); go.reserve(n); to.reserve(n);
   std::vector<int> hint(2 * NL, -1);
   for (R_xlen_t i = 0; i < n; i++) {
     const int c = chr[i];
@@ -253,16 +273,55 @@ List codon_dwell_map_cpp(IntegerVector chr, IntegerVector strand, IntegerVector 
           if (j < a) { a = b; continue; }
           h = j;
         }
-        if (key <= ke[j]) {
-          qo.push_back((int)i + 1);
-          go.push_back(ex_gene[j]);
-          to.push_back(ex_tx0[j] + (ex_minus[j] ? ex_end[j] - pos : pos - ex_start[j]) + 1);
-        }
+        if (key <= ke[j]) emit(i, ex_gene[j], ex_tx0[j] + (ex_minus[j] ? ex_end[j] - pos : pos - ex_start[j]) + 1);
         a = b;
       }
     }
   }
+}
+
+// Returns, per hit, the read index (1-based), CDS index (gene) and the 1-based position in the CDS (tx).
+// [[Rcpp::export]]
+List codon_dwell_map_cpp(IntegerVector chr, IntegerVector strand, IntegerVector start, IntegerVector end,
+                         IntegerVector lvmap, NumericVector key_start, NumericVector key_end,
+                         IntegerVector layer_end, IntegerVector ex_start, IntegerVector ex_end,
+                         LogicalVector ex_minus, IntegerVector ex_gene, IntegerVector ex_tx0) {
+  std::vector<int> qo, go, to;
+  const R_xlen_t n = chr.size();
+  qo.reserve(n); go.reserve(n); to.reserve(n);
+  codon_dwell_lookup(chr, strand, start, end, lvmap, key_start, key_end, layer_end, ex_start, ex_end, ex_minus,
+                     ex_gene, ex_tx0, [&](R_xlen_t i, int g, int t) {
+                       qo.push_back((int)i + 1); go.push_back(g); to.push_back(t); });
   return List::create(_["idx"] = wrap(qo), _["gene"] = wrap(go), _["tx"] = wrap(to));
+}
+
+// Fused codon_dwell_map_cpp + codon_dwell_counts_cpp (no per-hit vectors): weights w per read; returns y (counts per
+// design row, P-site codons inside the trimmed window) and gene_total (all codons and frames). Hits are summed in
+// read order, so the result is identical to map + counts.
+// [[Rcpp::export]]
+List codon_dwell_map_count_cpp(IntegerVector chr, IntegerVector strand, IntegerVector start, IntegerVector end,
+                               IntegerVector lvmap, NumericVector key_start, NumericVector key_end,
+                               IntegerVector layer_end, IntegerVector ex_start, IntegerVector ex_end,
+                               LogicalVector ex_minus, IntegerVector ex_gene, IntegerVector ex_tx0,
+                               NumericVector w, IntegerVector ncodons, NumericVector row_start,
+                               int trim_start, int trim_end, int nrow) {
+  const int G = ncodons.size();
+  if (w.size() != chr.size() || row_start.size() != G) stop("codon_dwell_map_count_cpp: incompatible inputs");
+  NumericVector gt(G), y(nrow);
+  const double* ww = REAL(w);
+  codon_dwell_lookup(chr, strand, start, end, lvmap, key_start, key_end, layer_end, ex_start, ex_end, ex_minus,
+                     ex_gene, ex_tx0, [&](R_xlen_t i, int gene, int t) {
+                       const int g = gene - 1;
+                       if (g < 0 || g >= G) stop("codon_dwell_map_count_cpp: gene index out of bounds");
+                       gt[g] += ww[i];
+                       const int cod = (t - 1) / 3 + 1;
+                       if (cod > trim_start && cod <= ncodons[g] - trim_end) {
+                         const R_xlen_t r = (R_xlen_t)row_start[g] + cod - trim_start - 1;
+                         if (r < 0 || r >= nrow) stop("codon_dwell_map_count_cpp: row out of bounds");
+                         y[r] += ww[i];
+                       }
+                     });
+  return List::create(_["y"] = y, _["gene_total"] = gt);
 }
 
 // Counts of codon_dwell_counts(): gene_total[g] += w (all codons and frames), y[row] += wy for P-site codons inside

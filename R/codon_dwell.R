@@ -280,11 +280,13 @@ tabulate_weighted <- function(bin, w, n) {
 }
 
 # Profiled-gene Poisson evaluation (see src/codon_dwell.cpp)
+# design$cols (optional, 0-based columns of design$codes): a window view of a design (see codon_dwell_view), so several
+# windows are fitted from one design and one count pass without copying the codes.
 codon_dwell_eval <- function(design, sel, y, beta, hessian = TRUE, scores = FALSE,
                              threads = 1L) {
   codon_dwell_eval_cpp(design$codes, sel$rows, as.double(y), sel$starts,
                        as.double(beta), length(design$sense) - 1L, hessian, scores,
-                       as.integer(threads))
+                       as.integer(threads), design$cols)
 }
 
 codon_dwell_check_design <- function(design) {
@@ -293,6 +295,17 @@ codon_dwell_check_design <- function(design) {
   stopifnot(length(design$gene) == nrow(design$codes),
             ncol(design$codes) == length(design$offsets))
   invisible(TRUE)
+}
+
+# Window view of a design: the offsets (subset of design$offsets) become the fitted offsets; codes are shared.
+codon_dwell_view <- function(design, offsets) {
+  k <- match(as.integer(offsets), design$offsets)
+  if (anyNA(k)) stop("offsets ", paste(offsets[is.na(k)], collapse = ", "), " are not in the design (",
+                     paste(range(design$offsets), collapse = ".."), ")")
+  base_cols <- if (is.null(design$cols)) seq_along(design$offsets) - 1L else design$cols
+  design$cols <- as.integer(base_cols[k])
+  design$offsets <- design$offsets[k]
+  design
 }
 
 # Row selection of genes (logical per design row, grouped by gene)
@@ -321,26 +334,64 @@ codon_dwell_chol <- function(H) {
 }
 
 # Fisher scoring on beta only, chord Newton once the step is small.
+# ridge: penalty 0.5 * lambda * ||beta||^2 on the estimated (reference contrast) parameters, lambda = ridge * mean
+# diagonal of the first profiled information matrix (or lambda given directly); 0 = plain quasi-Poisson MLE.
+# line_search: halve a step (up to 10 times) when the penalised deviance increases.
+# Rc: Cholesky factor of an information matrix to start with (chord steps from it). contract_reset: also rebuild the
+# Hessian when a step is not at most half the previous one (with chord = Inf: Hessian only when chord steps are slow).
+# Returns also lambda and Rc (the last factor used).
 codon_dwell_fisher <- function(design, sel, y, active, beta = NULL, se = TRUE,
                                iters = 50L, tol = 1e-8, chord = 0.02,
-                               max_step = 3, threads = 1L) {
+                               max_step = 3, threads = 1L, ridge = 0, lambda = NULL,
+                               line_search = FALSE, Rc = NULL, contract_reset = !is.null(Rc)) {
   P <- length(design$offsets) * (length(design$sense) - 1L)
   if (is.null(beta)) beta <- numeric(P)
-  Rc <- NULL; step <- Inf; it <- 0L
-  for (it in seq_len(iters)) {
-    e <- codon_dwell_eval(design, sel, y, beta, hessian = is.null(Rc), threads = threads)
-    if (is.null(Rc)) Rc <- codon_dwell_chol(codon_dwell_profiled_hessian(e, active))
-    step <- backsolve(Rc, forwardsolve(t(Rc), e$gradient[active]))
-    if (max(abs(step)) > max_step) step <- step * (max_step / max(abs(step)))
-    beta[active] <- beta[active] + step
-    if (max(abs(step)) < tol) break
-    if (max(abs(step)) >= chord) Rc <- NULL
+  lam <- if (is.null(lambda)) NA_real_ else lambda
+  pen <- function(b) if (is.na(lam) || lam == 0) 0 else lam * sum(b[active]^2)
+  chol_at <- function(e) {
+    H <- codon_dwell_profiled_hessian(e, active)
+    if (is.na(lam)) lam <<- ridge * mean(diag(H))
+    if (lam > 0) diag(H) <- diag(H) + lam
+    codon_dwell_chol(H)
   }
-  out <- list(beta = beta, iterations = it, converged = max(abs(step)) < tol)
+  step <- Inf; prev <- Inf; it <- 0L
+  e <- codon_dwell_eval(design, sel, y, beta, hessian = is.null(Rc), threads = threads)
+  for (it in seq_len(iters)) {
+    if (is.null(Rc)) Rc <- chol_at(e)
+    if (is.na(lam)) lam <- 0 # Rc given and no lambda: no penalty
+    g <- e$gradient[active]
+    if (lam > 0) g <- g - lam * beta[active]
+    step <- backsolve(Rc, forwardsolve(t(Rc), g))
+    if (max(abs(step)) > max_step) step <- step * (max_step / max(abs(step)))
+    if (max(abs(step)) < tol) {
+      beta[active] <- beta[active] + step
+      break
+    }
+    reset <- max(abs(step)) >= chord || (contract_reset && max(abs(step)) >= 0.5 * prev)
+    prev <- max(abs(step))
+    cand <- beta; cand[active] <- cand[active] + step
+    e_new <- codon_dwell_eval(design, sel, y, cand, hessian = reset, threads = threads)
+    if (line_search) {
+      obj <- e$deviance + pen(beta)
+      h <- 0L
+      while ((!is.finite(e_new$deviance) || e_new$deviance + pen(cand) > obj + 1e-10 * abs(obj)) && h < 10L) {
+        step <- step / 2; h <- h + 1L
+        cand <- beta; cand[active] <- cand[active] + step
+        e_new <- codon_dwell_eval(design, sel, y, cand, hessian = reset, threads = threads)
+      }
+    }
+    beta <- cand; e <- e_new
+    if (reset) Rc <- NULL
+  }
+  if (is.na(lam)) lam <- 0
+  out <- list(beta = beta, iterations = it, converged = max(abs(step)) < tol, lambda = lam)
   e <- codon_dwell_eval(design, sel, y, beta, hessian = se, scores = se, threads = threads)
   out$deviance_explained <- 1 - e$deviance / e$null_deviance
+  out$deviance <- e$deviance
+  out$Rc <- Rc
   if (se) {
-    Hi <- chol2inv(codon_dwell_chol(codon_dwell_profiled_hessian(e, active)))
+    out$Rc <- chol_at(e)
+    Hi <- chol2inv(out$Rc)
     out$vcov <- Hi %*% tcrossprod(e$score)[active, active, drop = FALSE] %*% Hi
   }
   out
@@ -359,7 +410,7 @@ codon_dwell_features <- function(design, select, y, threads = 1L) {
   m_g <- tabulate(g, length(design$cds))
   n_g <- codon_dwell_tabulate_cpp(g, yy, length(design$cds))
   mu0 <- (n_g / pmax(m_g, 1))[g]
-  fc <- codon_dwell_feature_counts_cpp(design$codes, rows - 1L, yy, S - 1L, mu0, threads)
+  fc <- codon_dwell_feature_counts_cpp(design$codes, rows - 1L, yy, S - 1L, mu0, threads, design$cols)
   observed <- fc$n > 0 & fc$y > 0
   anchor <- vapply(seq_len(K), function(k) {
     if (observed[1, k]) 1L else if (any(observed[, k])) which.max(fc$n[, k] * observed[, k]) else 1L
@@ -398,31 +449,47 @@ codon_dwell_sum_to_zero <- function(design, feat, beta, vcov = NULL) {
   list(beta = b_all, se = se_all)
 }
 
-codon_dwell_glm <- function(design, counts, keep_gene, heldout = FALSE, threads = 1L) {
+codon_dwell_glm <- function(design, counts, keep_gene, heldout = FALSE, threads = 1L,
+                            ridge = 0, line_search = FALSE, fast_heldout = FALSE) {
   select <- keep_gene[design$gene]
   sel <- codon_dwell_rows(design, select)
   y <- counts$y[select]
   feat <- codon_dwell_features(design, select, counts$y, threads = threads)
   if (length(feat$active) == 0) stop("No codon features observed")
-  fit <- codon_dwell_fisher(design, sel, y, feat$active, beta = feat$start, threads = threads)
+  fit <- codon_dwell_fisher(design, sel, y, feat$active, beta = feat$start, threads = threads,
+                            ridge = ridge, line_search = line_search)
   stz <- codon_dwell_sum_to_zero(design, feat, fit$beta, fit$vcov)
   summ <- list(iterations = fit$iterations, converged = fit$converged,
                deviance_explained = fit$deviance_explained,
-               heldout_deviance_explained = NA_real_)
+               heldout_deviance_explained = NA_real_, heldout_converged = NA)
   if (heldout) {
     kept <- which(keep_gene)
     even_gene <- logical(length(keep_gene))
     even_gene[kept[seq_along(kept) %% 2L == 0L]] <- TRUE
     tr <- select & even_gene[design$gene]; te <- select & !even_gene[design$gene]
     if (any(tr) && any(te)) {
+      # fast_heldout: stop the warm-started training fit at max |step| < 1e-6 (Newton is quadratic there: the
+      # estimate is within ~1e-10 of the 1e-8 fit, the held-out deviance within ~1e-12), saving 1-2 evaluations.
       ftr <- codon_dwell_fisher(design, codon_dwell_rows(design, tr), counts$y[tr],
-                                feat$active, beta = fit$beta, se = FALSE, threads = threads)
+                                feat$active, beta = fit$beta, se = FALSE, threads = threads,
+                                lambda = if (ridge > 0) fit$lambda * sum(counts$y[tr]) / sum(y) else NULL,
+                                line_search = line_search, tol = if (fast_heldout) 1e-6 else 1e-8)
       e <- codon_dwell_eval(design, codon_dwell_rows(design, te), counts$y[te],
                             ftr$beta, hessian = FALSE, threads = threads)
       summ$heldout_deviance_explained <- 1 - e$deviance / e$null_deviance
+      summ$heldout_converged <- ftr$converged
     }
   }
-  list(beta = stz$beta, se = stz$se, summary = summ, n_positions = length(y))
+  # SE of the reference contrasts (beta of codon vs the offset's reference codon, as the atlas coef files)
+  se_ref <- rep(NA_real_, length(stz$beta))
+  if (!is.null(fit$vcov)) {
+    S <- length(design$sense)
+    pidx <- feat$active
+    k <- (pidx - 1L) %/% (S - 1L); cdn <- (pidx - 1L) %% (S - 1L) + 2L
+    se_ref[k * S + cdn] <- sqrt(pmax(diag(fit$vcov), 0))
+  }
+  list(beta = stz$beta, se = stz$se, se_ref = se_ref, summary = summ, n_positions = length(y),
+       lambda = fit$lambda)
 }
 
 # Ratio estimate: codon_usage() (as codon_usage_exp(), mean_txNorm) on the
