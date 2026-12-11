@@ -255,7 +255,9 @@ dwell_terms_eta <- function(terms, seqs, consensus = NULL, window = "w10_5", ind
   if (is(seqs, "dwell_state_design")) {
     sd <- seqs
   } else {
+    nm <- names(seqs)
     seqs <- as.character(seqs)
+    names(seqs) <- nm
     if (is.null(names(seqs))) names(seqs) <- paste0("orf", seq_along(seqs))
     nc <- nchar(seqs) %/% 3L
     cods <- substring(rep(seqs, nc), 3L * (sequence(nc) - 1L) + 1L, 3L * sequence(nc))

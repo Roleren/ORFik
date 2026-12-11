@@ -1,3 +1,10 @@
+ORFik 1.29.35
+=============
+
+    o dwell_terms_model(): pooled count objects (dwell_terms_counts) need no
+      shifting tables with end_bias (the end bias is applied when counting).
+    o dwell_terms_eta(): keeps the ORF names of a plain character vector.
+
 ORFik 1.29.34
 =============
 

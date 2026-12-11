@@ -172,7 +172,8 @@ dwell_terms_model <- function(df = NULL, reads = NULL, design = NULL, cds = NULL
   }
   if (is.null(names(reads))) names(reads) <- if (all(vapply(reads, is.character, logical(1))))
     sub("_pshifted$", "", sub("\\.[^.]*$", "", basename(unlist(reads)))) else paste0("library", seq_along(reads))
-  if (end_bias > 0 && is.null(shifts)) {
+  all_counts <- all(vapply(reads, inherits, logical(1), "dwell_counts"))
+  if (end_bias > 0 && is.null(shifts) && !all_counts) {
     if (is.null(df)) stop("end_bias needs shifts (P-site offsets per read length) or df")
     sh <- shifts_load(df)
     stem <- function(x) sub("_pshifted$", "", sub("\\.[^.]*$", "", basename(x)))

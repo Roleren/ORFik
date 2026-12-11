@@ -124,6 +124,7 @@ test_that("library fits: amplitudes on consensus shapes, composition, converters
   seqs <- setNames(gu$seqs[1:50], names(gu$cds)[1:50])
   e <- dwell_terms_eta(cons, seqs, window = "w3_1")
   expect_equal(nrow(e), sum(nchar(seqs) / 3))
+  expect_setequal(unique(e$orf), names(seqs))
   expect_equal(e$eta, e$dw_main + e$dw_pair + e$dw_motif + e$dw_state)
   el <- dwell_terms_eta(lib[library == "l2"], seqs, consensus = cons, window = "w3_1")
   # library l2 composition has the doubled PP cell
@@ -188,6 +189,9 @@ test_that("dwell_terms_counts: summed count objects give the pooled fit", {
   r2 <- fit_u(reads = list(pooled = c1 + c2), pool = TRUE, pair_lambda = 0.1, state_design = sd)
   expect_equal(r2$estimate, r1$estimate, tolerance = 1e-10)
   expect_equal(r2$term, r1$term)
+  # count objects need no shifting tables even with end_bias (the end bias was applied when counting)
+  r3 <- fit_u(reads = list(pooled = c1 + c2), pool = TRUE, pair_lambda = 0.1, state_design = sd, end_bias = TRUE)
+  expect_true(all(grepl("end_bias = 0", attr(r3, "summary")$status)))
 })
 
 test_that("lean model: named pair cells as single terms, library amplitudes on them", {
