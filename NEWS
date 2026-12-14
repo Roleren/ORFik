@@ -1,3 +1,13 @@
+ORFik 1.29.38
+=============
+
+    o STAR.index() / STAR_MAKE_INDEX.sh: a GFF3 annotation (exons linked by
+      Parent=) gave STAR an index with 0 annotated splice junctions, since
+      STAR reads only GTF attributes. GFF3 exons are now written as GTF
+      (one row per parent transcript, so exons shared by several
+      transcripts keep all junctions) before genomeGenerate. GTF input is
+      unchanged.
+
 ORFik 1.29.37
 =============
 

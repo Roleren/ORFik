@@ -210,6 +210,43 @@ if [[ ${genome} != "" ]]; then
 		exonGTF="${mainGenomeOut}/exons_for_star.gtf"
 		if [[ ${genomeGTF} == *.gz ]]; then catgtf="zcat"; else catgtf="cat"; fi
 		$catgtf ${genomeGTF} | awk -F'\t' '!/^#/ && $3 == "exon"' > ${exonGTF}
+		# GFF3 (exons linked by Parent=, no transcript_id "..."): STAR 2.7.4a reads only GTF attributes, so the index
+		# would get 0 annotated junctions. --sjdbGTFtagExonParentTranscript Parent is not enough: exons shared by
+		# several transcripts (Parent=t1,t2) become one fake transcript and junctions are lost. Write the exons as GTF
+		# instead, one row per parent transcript, gene_id from the transcript row's Parent (else the transcript id).
+		if ! grep -q 'transcript_id "' ${exonGTF} && grep -q 'Parent=' ${exonGTF}; then
+			echo "Annotation is GFF3: converting exon rows to GTF for STAR (${exonGTF})"
+			gff3Exons="${exonGTF}.gff3_exons"
+			mv ${exonGTF} ${gff3Exons}
+			$catgtf ${genomeGTF} | awk -F'\t' -v OFS='\t' '
+				function attr(s, key,   n, i, kv) {
+					n = split(s, kv, ";")
+					for (i = 1; i <= n; i++) {
+						sub(/^ +/, "", kv[i])
+						if (index(kv[i], key "=") == 1) return substr(kv[i], length(key) + 2)
+					}
+					return ""
+				}
+				NR == FNR {
+					if ($0 ~ /^##FASTA/) stop = 1
+					if (stop || /^#/ || NF < 9 || $3 == "exon") next
+					id = attr($9, "ID"); par = attr($9, "Parent")
+					if (id != "" && par != "") { split(par, p, ","); tx2gene[id] = p[1] }
+					next
+				}
+				{
+					par = attr($9, "Parent")
+					if (par == "") next
+					n = split(par, tx, ",")
+					for (i = 1; i <= n; i++) {
+						if (tx[i] == "") continue
+						gene = (tx[i] in tx2gene) ? tx2gene[tx[i]] : tx[i]
+						print $1, $2, $3, $4, $5, $6, $7, $8, "gene_id \"" gene "\"; transcript_id \"" tx[i] "\";"
+					}
+				}' - ${gff3Exons} > ${exonGTF}
+			rm -f ${gff3Exons}
+			echo "GTF exon rows for STAR: $(wc -l < ${exonGTF})"
+		fi
 		include_gtf_or_not="--sjdbGTFfile ${exonGTF}"
 	fi
 	# STAR manual: small genomes need --genomeSAindexNbases min(14, log2(GenomeLength)/2 - 1)
