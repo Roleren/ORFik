@@ -1,3 +1,14 @@
+ORFik 1.29.39
+=============
+
+    o optimizedTranscriptLengths() / optimizeTranscriptRegions(): the
+      txLengths.fst file now leaves out the same out-of-bounds transcripts
+      (exons < 1 or > seqlength, e.g. genes wrapping the origin of a
+      circular sequence) as the optimized region caches (since 1.29.x
+      f13646f). Rebuilding the region caches also filters an existing
+      txLengths.fst, so filterTranscripts() never returns names that
+      loadRegion() does not have.
+
 ORFik 1.29.38
 =============
 

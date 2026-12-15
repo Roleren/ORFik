@@ -1210,6 +1210,9 @@ optimizedTranscriptLengths <- function(txdb, with.utr5_len = TRUE,
         loadTxdb(txdb), with.cds_len = TRUE,
         with.utr5_len = with.utr5_len,
         with.utr3_len = with.utr3_len))
+    # Same transcript set as the optimized regions (optimizeTranscriptRegions)
+    oob_tx <- out_of_bounds_tx(loadRegion(txdb, "tx", by = "tx", skip.optimized = TRUE))
+    tx <- tx[!(tx_name %in% oob_tx)]
     # Validation save location
     if (dir.exists(dirname(possible_fst))) {
         message("Creating fst speedup file for transcript lengths, at location:")
@@ -1252,6 +1255,17 @@ optimizeTranscriptRegions <- function(txdb, base_path = optimized_txdb_path(txdb
     grl <- loadRegion(txdb, region, by = "tx", skip.optimized = TRUE)
     grl <- grl[!(names(grl) %in% oob_tx)]
     save_RDSQS(grl, file = paste0(base_path, "_", region, ".qs"))
+  }
+  # Keep txLengths.fst on the same transcript set, so filterTranscripts() never
+  # returns names loadRegion() does not have (count table / cache mismatches)
+  fst_file <- paste0(base_path, "_txLengths.fst")
+  if (length(oob_tx) > 0 && file.exists(fst_file)) {
+    tx_len <- fst::read_fst(fst_file, as.data.table = TRUE)
+    if (any(tx_len$tx_name %in% oob_tx)) {
+      tmp <- paste0(fst_file, ".tmp")
+      fst::write_fst(tx_len[!(tx_name %in% oob_tx)], tmp)
+      if (!file.rename(tmp, fst_file)) stop("Could not update ", fst_file)
+    }
   }
   return(invisible(NULL))
 }
