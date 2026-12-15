@@ -118,3 +118,50 @@ test_that("optimized regions and txLengths.fst drop the same out-of-bounds trans
   suppressWarnings(suppressMessages(ORFik:::optimizeTranscriptRegions(db, base_path = prefix)))
   expect_equal(optimizedTranscriptLengths(db)$tx_name, "tx_ok")
 })
+
+test_that("loadRegion reads every optimized region cache, also ncRNA (saved as _ncRNA.qs)", {
+  ref <- make_optimized_ref()
+  on.exit(unlink(ref$dir, recursive = TRUE))
+  prefix <- ORFik:::optimized_txdb_path(ref$db, stop.error = FALSE)
+  # Every region written by optimizeTranscriptRegions() must be found by loadRegion():
+  # a marker cache (1 transcript) is returned instead of the full GenomicFeatures load
+  for (region in c("tx", "mrna", "leaders", "cds", "trailers", "ncRNA")) {
+    marker <- loadRegion(ref$db, "tx", skip.optimized = TRUE)[1]
+    names(marker) <- paste0("marker_", region)
+    ORFik:::save_RDSQS(marker, paste0(prefix, "_", region, ".qs"))
+    expect_equal(names(loadRegion(ref$db, region)), paste0("marker_", region), info = region)
+  }
+  # Both spellings of the alias hit the cache; a lower-case file (older writers) still works
+  expect_equal(names(loadRegion(ref$db, "ncrna")), "marker_ncRNA")
+  file.rename(paste0(prefix, "_ncRNA.qs"), paste0(prefix, "_ncrna.qs"))
+  expect_equal(names(loadRegion(ref$db, "ncRNA")), "marker_ncRNA")
+})
+
+test_that("an out-of-bounds non-coding transcript is left out of loadRegion(ncRNA)", {
+  dir <- tempfile("optimized_oob_nc_")
+  dir.create(dir)
+  on.exit(unlink(dir, recursive = TRUE))
+  fa <- file.path(dir, "genome.fasta")
+  set.seed(7)
+  Biostrings::writeXStringSet(Biostrings::DNAStringSet(
+    c(c1 = paste(sample(c("A", "C", "G", "T"), 1000, TRUE), collapse = ""))), fa)
+  Rsamtools::indexFa(fa)
+  row <- function(type, s, e, tx, biotype) {
+    paste("c1", "test", type, s, e, ".", "+", if (type == "CDS") "0" else ".",
+          paste0('gene_id "g_', tx, '"; transcript_id "', tx, '"; gene_biotype "', biotype, '";'), sep = "\t")
+  }
+  gtf <- file.path(dir, "annotations.gtf")
+  # nc_end: non-coding (pseudogene) transcript past the end of c1, like an origin-wrapping pseudogene
+  writeLines(c(row("transcript", 101, 400, "tx_ok", "protein_coding"), row("exon", 101, 400, "tx_ok", "protein_coding"),
+               row("CDS", 101, 400, "tx_ok", "protein_coding"),
+               row("transcript", 501, 600, "nc_ok", "ncRNA"), row("exon", 501, 600, "nc_ok", "ncRNA"),
+               row("transcript", 901, 1050, "nc_end", "pseudogene"), row("exon", 901, 1050, "nc_end", "pseudogene")), gtf)
+  suppressMessages(suppressWarnings(
+    makeTxdbFromGenome(gtf, fa, "Escherichia coli", optimize = TRUE,
+                       return = FALSE, gene_symbols = FALSE)))
+  db <- paste0(gtf, ".db")
+  expect_setequal(names(suppressWarnings(loadRegion(db, "ncRNA", skip.optimized = TRUE))), c("nc_ok", "nc_end"))
+  expect_equal(names(loadRegion(db, "ncRNA")), "nc_ok")
+  expect_equal(names(loadRegion(db, "ncrna")), "nc_ok")
+  expect_setequal(names(loadRegion(db, "tx")), c("tx_ok", "nc_ok"))
+})

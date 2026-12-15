@@ -559,7 +559,10 @@ loadRegion <- function(txdb, part = "tx", names.keep = NULL, by = "tx",
 
   if (check_optimized) {
     formats <- c(".qs", ".rds")
-    optimized.rds <- paste0(optimized_path, "_", part, formats)
+    # Cache files are saved under the names of optimizeTranscriptRegions()
+    # (e.g. "_ncRNA.qs"), which may differ in case from the main alias ("ncrna").
+    cache_parts <- unique(c(regionCacheName(part), part))
+    optimized.rds <- paste0(optimized_path, "_", rep(cache_parts, each = length(formats)), formats)
     optimized.rds.exists <- file.exists(optimized.rds)
   }
 
@@ -612,6 +615,14 @@ regionAliasMap <- function() {
     data.table(main = "uorfs",
                alias = c("uorf", "uorfs"))
   ))
+}
+
+#' File name part of an optimized region cache (see optimizeTranscriptRegions)
+#' @param part main region name from regionAliasMapSubset
+#' @return character, the name used in "<prefix>_<name>.qs"
+#' @noRd
+regionCacheName <- function(part) {
+  switch(part, ncrna = "ncRNA", part)
 }
 
 regionAliasMapSubset <- function(part, map_dt = regionAliasMap()) {

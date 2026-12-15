@@ -1,3 +1,12 @@
+ORFik 1.29.40
+=============
+
+    o loadRegion(): the ncRNA region now reads its optimized cache. The
+      alias "ncRNA" maps to "ncrna", but optimizeTranscriptRegions() saves
+      "<prefix>_ncRNA.qs", so loadRegion(txdb, "ncRNA") always fell back to
+      GenomicFeatures (slow, and it kept out-of-bounds transcripts that the
+      cache leaves out). Both spellings are now checked.
+
 ORFik 1.29.39
 =============
 
