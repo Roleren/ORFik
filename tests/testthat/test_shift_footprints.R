@@ -94,3 +94,29 @@ test_that("shiftFootprintsByExperiment detects files missing from a partial shif
                                 accepted.lengths = 28:30, BPPARAM = BiocParallel::SerialParam()))))
   expect_true(all(file.exists(file.path(out, c("ribo-seq_a_pshifted.ofst", "ribo-seq_b_pshifted.ofst")))))
 })
+
+test_that("shiftFootprintsByExperiment: out.dir with or without trailing slash gives the same files", {
+  # Regression: file names were paste0(out.dir, <lib>), so out.dir = ".../pshifted" wrote
+  # ".../pshifted<lib>_pshifted.ofst" next to the folder instead of inside it.
+  df <- ORFik.template.experiment.zf()[1, ]
+  shifts <- list(data.frame(fraction = c(28, 29, 30), offsets_start = c(-11, -12, -13)))
+  names(shifts) <- filepath(df, "ofst")
+  lib <- paste0(remove.file_ext(filepath(df, "ofst"), basename = TRUE), "_pshifted.ofst")
+  listing <- lapply(c("pshifted", "pshifted/"), function(sub) {
+    base <- tempfile("pshift_slash_")
+    suppressMessages(suppressWarnings(
+      shiftFootprintsByExperiment(df, out.dir = file.path(base, sub), shift.list = shifts,
+                                  output_format = "ofst", check.shifts = FALSE, mito = FALSE,
+                                  BPPARAM = BiocParallel::SerialParam())))
+    expect_true(file.exists(file.path(base, "pshifted", lib)))
+    expect_true(file.exists(file.path(base, "pshifted", "shifting_table.rds")))
+    expect_true(file.exists(file.path(base, "pshifted", "pshifting_arguments.txt")))
+    sort(list.files(base, recursive = TRUE, all.files = TRUE))
+  })
+  expect_identical(listing[[1]], listing[[2]])
+  expect_false(any(grepl("^pshifted[^/]", listing[[1]])))
+})
+
+test_that("dir_trailing_slash adds a slash only when missing", {
+  expect_identical(ORFik:::dir_trailing_slash(c("a/b", "a/b/", "/")), c("a/b/", "a/b/", "/"))
+})

@@ -286,7 +286,7 @@ plotHelper <- function(coverage, df, outdir, scores, returnCoverage = FALSE,
       stage <- df$stage[1]
       type <- df$type[1]
       sample_name <- paste0(stage, "_", type, "_", s) # What happens on cds ?
-      outName <- paste0(outdir, sample_name, plot.ext)
+      outName <- paste0(dir_trailing_slash(outdir), sample_name, plot.ext)
       if (plotFunction == "windowCoveragePlot") {
         windowCoveragePlot(coverage, output = outName, scoring = s,
                            title = title, colors = colors)

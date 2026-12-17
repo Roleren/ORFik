@@ -166,3 +166,16 @@ pasteDir <- function(...) {
   temp <- gsub(pattern = "//", x = paste(..., sep = "/"), replacement = "/")
   return(gsub(pattern = "/\\.", temp, replacement = "."))
 }
+
+#' Make sure directory paths end with a slash
+#'
+#' For directory arguments that are later used as a prefix with paste0,
+#' so "out/pshifted" and "out/pshifted/" give the same file paths.
+#' Paths already ending with "/" are returned unchanged.
+#' @param dir character, directory path(s)
+#' @return character, dir with a trailing "/"
+#' @keywords internal
+dir_trailing_slash <- function(dir) {
+  dir <- as.character(dir)
+  ifelse(grepl("/$", dir), dir, paste0(dir, "/"))
+}

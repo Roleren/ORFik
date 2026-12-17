@@ -1,3 +1,12 @@
+ORFik 1.29.41
+=============
+
+    o shiftFootprintsByExperiment(): out.dir without a trailing "/" (e.g.
+      file.path(folder, "pshifted")) wrote the shifted files next to the
+      folder as "pshifted<lib>_pshifted.ofst". The directory now gets a
+      trailing slash when it has none; paths with one are unchanged.
+      Same fix for the per-library plots of transcriptWindow(outdir = ).
+
 ORFik 1.29.40
 =============
 

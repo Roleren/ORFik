@@ -431,7 +431,7 @@ shiftFootprintsByExperiment <- function(df,
                                         plausible.offsets = shift_plausible_offsets(organism(df)),
                                         mito = check.shifts,
                                         frame.only = shift_is_prokaryote(organism(df))) {
-  path <- out.dir
+  path <- dir_trailing_slash(out.dir) # file names are paste0(path, <lib>), so "/" must end it
   dir.create(path, showWarnings = FALSE, recursive = TRUE)
   if (!dir.exists(path)) stop(paste("out.dir", out.dir, "does not exist!"))
   if (!any(c("bed", "bedo", "wig", "ofst", "bigWig") %in% output_format))
@@ -504,7 +504,7 @@ shiftFootprintsByExperiment <- function(df,
        shift.list = shift.list, txNames = txNames, BPPARAM = BPPARAM)
   }
   if (log) {
-    fileConn<-file(paste0(path, "/pshifting_arguments.txt"), "w")
+    fileConn<-file(paste0(path, "pshifting_arguments.txt"), "w")
     cat(paste("From ORFik version:", packageVersion("ORFik"), "\n"),
         file = fileConn)
     cat("All arguments not specificed below are default:\n", file = fileConn)
