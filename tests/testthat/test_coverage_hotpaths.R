@@ -102,3 +102,45 @@ test_that("dense and sparse coverage tables agree with independently expanded pr
     expect_identical(sparse$frame, full$frame[positive])
   }
 })
+
+test_that("FST multi-range reader skips identity copies and equals the per-tile reader", {
+  f <- fst_hotpath_fixture(); on.exit(unlink(f$root, recursive = TRUE))
+  set.seed(42)
+  rand_tx <- function(chr, strand) {
+    k <- sample(1:3, 1); s <- sort(sample(1:18, k)); GRanges(chr, IRanges(s, pmin(s + sample(0:2, k, TRUE), 20L)), strand)
+  }
+  grls <- c(list(GRangesList(one_plus = GRanges("1", IRanges(c(2, 7), c(4, 9)), "+")),
+                 GRangesList(one_minus = GRanges("2", IRanges(c(15, 2), c(17, 4)), "-")),
+                 GRangesList(one_page = GRanges("1", IRanges(3, 5), "-"))),
+            lapply(1:20, function(i) { m <- sample(1:4, 1)
+              GRangesList(setNames(lapply(seq_len(m), function(j) reduce(rand_tx(sample(c("1", "2"), 1), sample(c("+", "-"), 1)))),
+                                   paste0("t", seq_len(m)))) }))
+  idx <- data.table::setDT(fst::read_fst(f$index))
+  for (grl in grls) {
+    grl <- grl[lengths(grl) > 0]
+    if (!length(grl)) next
+    new <- coverageByTranscriptFST(grl, f$index)
+    # reference: the per-tile reader on the same tiles
+    gr <- unlist(grl, use.names = FALSE)
+    query <- data.table::data.table(chr = as.character(seqnames(gr)), start = start(gr), end = end(gr),
+      query_id = seq_along(gr), transcript_id = rep(seq_along(grl), lengths(grl)), strand = as.character(strand(gr)))
+    data.table::setkey(query, chr, start, end)
+    tiles <- data.table::foverlaps(idx, query, by.x = c("chr", "start", "end"), nomatch = 0L)
+    tiles[, start_segment := pmax(start - i.start + 1, 1)]
+    tiles[, end_segment := pmin(end - i.start + 1, i.end - i.start + 1)]
+    tiles[, file := ifelse(strand == "+", file_forward, file_reverse)]
+    data.table::setorder(tiles, transcript_id, query_id, i.start, i.end)
+    pieces <- ORFik:::.coverage_fst_read_tiles(tiles, NULL)
+    groups <- split(seq_len(nrow(tiles)), factor(tiles$transcript_id, levels = seq_along(grl)))
+    ref <- lapply(groups, function(rows) data.table::rbindlist(pieces[rows]))
+    expect_equal(length(new), length(ref))
+    for (i in seq_along(new)) {
+      expect_identical(as.list(new[[i]]), as.list(ref[[i]]))
+      expect_true(data.table::is.data.table(new[[i]]))
+    }
+    # results stay independent data.tables (callers use :=)
+    if (length(new) > 1 && nrow(new[[1]])) {
+      before <- data.table::copy(new[[2]]); new[[1]][, A := 0L]; expect_identical(new[[2]], before)
+    }
+  }
+})

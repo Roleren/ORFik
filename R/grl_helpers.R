@@ -840,14 +840,19 @@ coverageByTranscriptFST <- function(grl, fst_index, columns = NULL) {
     base <- rep(cumsum(nr) - nr, nr)
     minus <- rep(tiles$strand[rows] == "-", nr)
     perm <- base + ifelse(minus, rep(nr, nr) - within + 1L, within)
-    list(d = d[perm], dest = rep(out_pos[rows], nr) + within)
+    # Row copies of a positions x libraries table are the expensive part for wide reads:
+    # skip the ones that would be identities (plus strand, one page file, one transcript).
+    if (any(perm != seq_along(perm))) d <- d[perm]
+    list(d = d, dest = rep(out_pos[rows], nr) + within)
   })
-  all_d <- rbindlist(lapply(parts, `[[`, "d"))
-  all_d <- all_d[order(unlist(lapply(parts, `[[`, "dest"), use.names = FALSE))]
+  all_d <- if (length(parts) == 1L) parts[[1L]]$d else rbindlist(lapply(parts, `[[`, "d"))
+  dest <- unlist(lapply(parts, `[[`, "dest"), use.names = FALSE)
+  if (is.unsorted(dest)) all_d <- all_d[order(dest)]
   lens <- tabulate(rep(tiles$transcript_id, n), nbins = n_transcripts)
   starts <- cumsum(lens) - lens
   lapply(seq_len(n_transcripts), function(i)
-    if (lens[i]) all_d[starts[i] + seq_len(lens[i])] else data.table())
+    if (!lens[i]) data.table() else if (lens[i] == nrow(all_d)) all_d
+    else all_d[starts[i] + seq_len(lens[i])])
 }
 
 # Read overlapping/nearby exon slices together. Added gap rows are bounded by

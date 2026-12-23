@@ -1,3 +1,11 @@
+ORFik 1.29.42
+=============
+
+    o coverageByTranscriptFST(): the multi-range reader skips row copies that
+      are identities (plus-strand pages, a single page file, a single
+      transcript). A one-gene read over thousands of library columns copied
+      the positions x libraries table up to four times; output is unchanged.
+
 ORFik 1.29.41
 =============
 
