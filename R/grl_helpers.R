@@ -820,6 +820,21 @@ coverageByTranscriptFST <- function(grl, fst_index, columns = NULL) {
   return(results)
 }
 
+# Row subset of a positions x libraries table. data.table runs one OpenMP region per column for a
+# row subset, so a gene x 6,827 libraries is 6,827 regions: 0.12-0.14 s with OMP_WAIT_POLICY=PASSIVE
+# (the server setting; each region wakes sleeping threads) against 0.015 s single-threaded, and on
+# an oversubscribed host every region waits for all its threads to be scheduled. Short subsets
+# therefore run single-threaded; long ones (e.g. TTN, 109k rows) at most at 5 threads, which was
+# also faster than 24 (0.9 s vs 1.7 s). Same rows, same result.
+.dt_row_subset <- function(d, idx) {
+  old <- data.table::getDTthreads()
+  threads <- if (length(idx) < 65536L) 1L else min(5L, old)
+  if (threads == old) return(d[idx])
+  data.table::setDTthreads(threads)
+  on.exit(data.table::setDTthreads(old))
+  d[idx]
+}
+
 # TRUE if fst::read_fst accepts several from/to intervals (fst fork >= 0.9.9.9004)
 .fst_multi_range_available <- function() {
   "merge_gap" %in% names(formals(fst::read_fst))
@@ -842,17 +857,17 @@ coverageByTranscriptFST <- function(grl, fst_index, columns = NULL) {
     perm <- base + ifelse(minus, rep(nr, nr) - within + 1L, within)
     # Row copies of a positions x libraries table are the expensive part for wide reads:
     # skip the ones that would be identities (plus strand, one page file, one transcript).
-    if (any(perm != seq_along(perm))) d <- d[perm]
+    if (any(perm != seq_along(perm))) d <- .dt_row_subset(d, perm)
     list(d = d, dest = rep(out_pos[rows], nr) + within)
   })
   all_d <- if (length(parts) == 1L) parts[[1L]]$d else rbindlist(lapply(parts, `[[`, "d"))
   dest <- unlist(lapply(parts, `[[`, "dest"), use.names = FALSE)
-  if (is.unsorted(dest)) all_d <- all_d[order(dest)]
+  if (is.unsorted(dest)) all_d <- .dt_row_subset(all_d, order(dest))
   lens <- tabulate(rep(tiles$transcript_id, n), nbins = n_transcripts)
   starts <- cumsum(lens) - lens
   lapply(seq_len(n_transcripts), function(i)
     if (!lens[i]) data.table() else if (lens[i] == nrow(all_d)) all_d
-    else all_d[starts[i] + seq_len(lens[i])])
+    else .dt_row_subset(all_d, starts[i] + seq_len(lens[i])))
 }
 
 # Read overlapping/nearby exon slices together. Added gap rows are bounded by
@@ -870,7 +885,7 @@ coverageByTranscriptFST <- function(grl, fst_index, columns = NULL) {
       offsets <- seq.int(tiles$start_segment[i] - first + 1L,
                          tiles$end_segment[i] - first + 1L)
       if (tiles$strand[i] == "-") offsets <- rev(offsets)
-      pieces[[i]] <<- d[offsets]
+      pieces[[i]] <<- .dt_row_subset(d, offsets)
     }
   }
   for (file in unique(tiles$file)) {

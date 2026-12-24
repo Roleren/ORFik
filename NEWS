@@ -1,3 +1,14 @@
+ORFik 1.29.43
+=============
+
+    o coverageByTranscriptFST(): row subsets of the positions x libraries
+      table (minus-strand reversal, page order, per-transcript split) run
+      single-threaded when short (< 65,536 rows) and with at most 5
+      data.table threads otherwise. data.table opens one OpenMP region per
+      column, so a minus-strand gene over 6,827 libraries took 0.12-0.14 s
+      under OMP_WAIT_POLICY=PASSIVE and now 0.015 s (TTN 1.7 s -> 0.9 s).
+      Output unchanged; the caller's data.table thread setting is restored.
+
 ORFik 1.29.42
 =============
 
