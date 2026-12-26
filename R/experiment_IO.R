@@ -321,6 +321,12 @@ experiment_parse_list_info <- function(file, in.dir) {
     colnames(listData) <- file[4,]
   } else stop("file must be either character path or data.frame template")
   setDT(listData)
+  # fread reads a reverse column with only empty values ("") as logical NA
+  if (!is.null(listData$reverse)) {
+    reverse_paths <- as.character(listData$reverse)
+    reverse_paths[is.na(reverse_paths)] <- ""
+    data.table::set(listData, j = "reverse", value = reverse_paths)
+  }
   listData[, index := as.integer(seq.int(nrow(listData)))]
 
   return(list(listData = listData, info = info))

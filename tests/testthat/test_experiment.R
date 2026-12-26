@@ -220,3 +220,21 @@ test_that("outputLibs(force = FALSE) never reuses same-named libraries of other 
   cb <- SummarizedExperiment::assay(b$cds)
   expect_equal(unname(cb), unname(ca[, rev(seq_len(ncol(ca)))]))
 })
+
+test_that("read.experiment: reverse column with only empty values", {
+  df <- ORFik.template.experiment()
+  tmpl <- data.frame(matrix("", ncol = 7, nrow = nrow(df) + 4), stringsAsFactors = FALSE)
+  tmpl[1, 1:2] <- c("name", "rev_empty")
+  tmpl[2, 1:2] <- c("gff", df@txdb)
+  tmpl[3, 1:2] <- c("fasta", df@fafile)
+  tmpl[4, ] <- c("libtype", "stage", "rep", "condition", "fraction", "filepath", "reverse")
+  tmpl[-(1:4), 1] <- df$libtype
+  tmpl[-(1:4), 3] <- df$rep
+  tmpl[-(1:4), 4] <- df$condition
+  tmpl[-(1:4), 6] <- df$filepath
+  file <- tempfile(fileext = ".csv")
+  save.experiment(tmpl, file)
+  e <- read.experiment(file)
+  expect_identical(e$reverse, rep("", nrow(df)))
+  expect_identical(filepath(e, "default"), df$filepath)
+})
