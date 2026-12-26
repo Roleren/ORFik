@@ -132,3 +132,46 @@ test_that("coveragePerTiling point-read fast path: same RleList and table as the
     expect_equal(drop$frame, dt_ref[count > 0]$frame)
   }
 })
+
+test_that("windowPerReadLength / regionPerReadLength: same tables after dropping reads outside the windows", {
+  set.seed(11)
+  tx <- GRangesList(a = GRanges("chr1", IRanges(c(1, 200), c(150, 400)), "+"),
+                    b = GRanges("chr1", IRanges(c(1000, 1300), c(1200, 1500)), "-"),
+                    c = GRanges("chr2", IRanges(1, 300), "+"))
+  cds <- GRangesList(a = GRanges("chr1", IRanges(c(50, 200), c(150, 350)), "+"),
+                     b = GRanges("chr1", IRanges(c(1100, 1300), c(1200, 1400)), "-"),
+                     c = GRanges("chr2", IRanges(40, 250), "+"))
+  tx <- sortPerGroup(tx); cds <- sortPerGroup(cds)
+  expect_true(all(widthPerGroup(startRegion(cds, tx, TRUE, 5, 20)) == 26))
+  n <- 3000
+  reads <- GRanges(sample(c("chr1", "chr2"), n, TRUE), IRanges(sample(1:5000, n, TRUE), width = 1),
+                   sample(c("+", "-"), n, TRUE), score = sample(1:5, n, TRUE), size = sample(26:30, n, TRUE))
+  # reference: the per length loop on all reads (the algorithm without the read filter)
+  ref_window <- function(reads, scoring, ...) {
+    windows <- startRegion(cds, tx, TRUE, 5, 20)
+    data.table::rbindlist(lapply(sort(unique(reads$size)), function(l)
+      metaWindow(reads[reads$size == l], windows, scoring = scoring, zeroPosition = 5,
+                 forceUniqueEven = FALSE, fraction = l, ...)))
+  }
+  for (s in list("transcriptNormalized", "sum", NULL)) {
+    expect_identical(windowPerReadLength(cds, tx, reads, scoring = s), ref_window(reads, s))
+  }
+  expect_identical(windowPerReadLength(cds, tx, reads, drop.zero.dt = TRUE, append.zeroes = TRUE, scoring = "sum"),
+                   ref_window(reads, "sum", drop.zero.dt = TRUE, append.zeroes = TRUE))
+  un <- reads; attr(un, "rna_strand") <- "unstranded"
+  expect_identical(windowPerReadLength(cds, tx, un, scoring = "sum"), ref_window(un, "sum"))
+  expect_false(identical(windowPerReadLength(cds, tx, un, scoring = "sum"), ref_window(reads, "sum")))
+  ref_region <- function(reads, scoring) {
+    g <- cds[ORFik:::hasHits(cds, reads)]
+    data.table::rbindlist(lapply(sort(unique(reads$size)), function(l) {
+      d <- coveragePerTiling(g, reads[reads$size == l], as.data.table = TRUE, withFrames = TRUE,
+                             is.sorted = TRUE, drop.zero.dt = TRUE)
+      d[, fraction := l]
+      coverageScorings(d, scoring, copy.dt = FALSE)
+    }))
+  }
+  for (s in c("frameSumPerL", "frameSumPerLG", "transcriptNormalized")) {
+    expect_identical(regionPerReadLength(cds, reads, scoring = s, BPPARAM = BiocParallel::SerialParam()),
+                     ref_region(reads, s))
+  }
+})

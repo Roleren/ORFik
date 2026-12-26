@@ -952,6 +952,12 @@ windowPerReadLength <- function(grl, tx = NULL, reads, pShifted = TRUE,
   all_lengths <- sort(unique(rWidth))
   if (!is.null(acceptedLengths))
     all_lengths <- all_lengths[all_lengths %in% acceptedLengths]
+  # Reads outside the windows add nothing: drop them once instead of scanning all reads per length
+  keep <- reads_overlapping_windows(reads, windows, weight)
+  if (!is.null(keep)) {
+    reads <- subset_reads_keep_attr(reads, keep)
+    rWidth <- rWidth[keep]
+  }
 
   dt <- data.table()
   for(l in all_lengths) {
@@ -965,6 +971,31 @@ windowPerReadLength <- function(grl, tx = NULL, reads, pShifted = TRUE,
 
   dt[] # for print
   return(dt)
+}
+
+#' Which reads overlap any window (for per read length loops)
+#'
+#' NULL when the reads are not GRanges / GAlignments, when weight is a per-read vector
+#' (it would no longer line up) or when (almost) all reads overlap, so nothing is gained.
+#' Strand as in the coverage functions (ignored for "unstranded" RNA libraries).
+#' @return logical vector or NULL
+#' @keywords internal
+#' @noRd
+reads_overlapping_windows <- function(reads, windows, weight) {
+  if (!(is(reads, "GRanges") || is(reads, "GAlignments"))) return(NULL)
+  if (is.numeric(weight) && length(weight) != 1) return(NULL)
+  if (length(reads) == 0 || length(windows) == 0) return(NULL)
+  keep <- overlapsAny(reads, windows,
+                      ignore.strand = identical(attr(reads, "rna_strand"), "unstranded"))
+  if (sum(keep) > 0.9 * length(keep)) return(NULL)
+  keep
+}
+
+subset_reads_keep_attr <- function(reads, keep) {
+  rna_strand <- attr(reads, "rna_strand")
+  reads <- reads[keep]
+  if (!is.null(rna_strand)) attr(reads, "rna_strand") <- rna_strand
+  reads
 }
 
 empty_coverage_dt <- function(scoring) {
