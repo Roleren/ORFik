@@ -40,3 +40,24 @@ test_that("scaledWindowPositions / splitIn3Tx: drop.zero.dt = TRUE gives the sam
   m <- merge(sa, sb, by = c("fraction", "position", "feature"), suffixes = c(".full", ".drop"))
   expect_equal(m$score.drop, m$score.full)
 })
+
+test_that("windowPerReadLength: all windows too short warns and returns an empty table", {
+  grl <- GRangesList(a = GRanges("chr1", IRanges(c(10, 30), width = 5), "+"))
+  reads <- GRanges("chr1", IRanges(c(11, 31), width = 1), "+", score = 1L)
+  f <- function(cds, r) windowPerReadLength(cds, reads = r, upstream = 0, downstream = 50)
+  # the helper printed 'grl', a variable it does not have: worked only if the caller's global env had one
+  environment(f) <- new.env(parent = asNamespace("ORFik"))
+  expect_warning(res <- suppressMessages(capture.output(x <- f(grl, reads))), "valid width")
+  expect_equal(nrow(x), 0)
+})
+
+test_that("metaWindow withFrames with drop.zero.dt and append.zeroes", {
+  grl <- GRangesList(a = GRanges("chr1", IRanges(1, 12), "+"), b = GRanges("chr1", IRanges(21, 32), "+"))
+  reads <- GRanges("chr1", IRanges(c(2, 5, 25), width = 1), "+", score = c(1L, 2L, 3L))
+  full <- metaWindow(reads, grl, withFrames = TRUE, zeroPosition = 3)
+  drop <- metaWindow(reads, grl, withFrames = TRUE, zeroPosition = 3, drop.zero.dt = TRUE, append.zeroes = TRUE)
+  expect_equal(full$position, -3:8)
+  expect_equal(full$frame, c(0, 1, 2, rep(0:2, 3)))
+  expect_equal(drop$score, full$score)
+  expect_equal(drop$frame, full$frame)
+})

@@ -973,7 +973,7 @@ grl_has_any_valid_lengths <- function(windows, windowSize) {
     warning("No object in GRangesList had valid width!")
     message(paste("First window should be:", windowSize, "it is:",
                   widthPerGroup(windows[1])))
-    print(grl[noHits][1])
+    print(windows[noHits][1])
     message("Maybe you forgot extendLeaders()?")
     return(FALSE)
   }
