@@ -1,0 +1,15 @@
+context("detectRibosomeShifts stop codon analysis")
+library(ORFik)
+
+test_that("detectRibosomeShifts works with stop codons only and with start + stop", {
+  df <- ORFik.template.experiment.zf()
+  rfp <- fimport(filepath(df[1, ], "default"))
+  txdb <- loadTxdb(df)
+  both <- detectRibosomeShifts(rfp, txdb, start = TRUE, stop = TRUE)
+  expect_true(all(c("fraction", "offsets_start", "offsets_stop") %in% colnames(both)))
+  expect_false(anyNA(both$offsets_stop))
+  only_stop <- detectRibosomeShifts(rfp, txdb, start = FALSE, stop = TRUE)
+  expect_true(all(c("fraction", "offsets_stop") %in% colnames(only_stop)))
+  expect_true(nrow(only_stop) > 0)
+  expect_equal(only_stop$offsets_stop[match(both$fraction, only_stop$fraction)], both$offsets_stop)
+})
