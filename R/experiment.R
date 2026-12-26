@@ -329,7 +329,9 @@ filepath <- function(df, type, basename = FALSE,
 
 filepath_internal <- function(x, df, type, base_folders, suffix_stem, rel_folder,
                               basename, fallback) {
-  if (all(suffix_stem == "AUTO")) suffix_stem <- c("", "_pshifted")
+  # pshifted files are normally named <stem>_pshifted.<format>
+  if (all(suffix_stem == "AUTO")) suffix_stem <-
+      if (type == "pshifted") c("_pshifted", "") else c("", "_pshifted")
   i <- which(df$filepath == x)
   base_folder <- base_folders[i]
   name_stem <- remove.file_ext(x, basename = TRUE)
@@ -347,6 +349,7 @@ filepath_internal <- function(x, df, type, base_folders, suffix_stem, rel_folder
           found_valid_file <- file.exists(input)
           if (found_valid_file) break
         }
+        if (found_valid_file) break
       }
     }
     # If not hit, fall back to default ofst files
