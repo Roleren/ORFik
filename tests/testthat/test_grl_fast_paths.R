@@ -73,3 +73,27 @@ test_that("extendLeaders / extendTrailers fast path gives the rebuild path outpu
   expect_true(all(end(unlist(ext)) <= 2e6))
   expect_false(is.null(ORFik:::assignTerminalExonSite(grl, startSites(grl), strandBool(grl), FALSE)))
 })
+
+test_that("startSites / stopSites fast path gives the per strand subset output", {
+  grl <- fast_path_grl(seed = 4)
+  ref_sites <- function(g, first) {
+    g <- sortPerGroup(g); pos <- strandBool(g); res <- rep(NA, length(g))
+    if (first) {
+      res[pos] <- firstStartPerGroup(g[pos], FALSE); res[!pos] <- firstEndPerGroup(g[!pos], FALSE)
+    } else {
+      res[pos] <- lastExonEndPerGroup(g[pos], FALSE); res[!pos] <- lastExonStartPerGroup(g[!pos], FALSE)
+    }
+    res
+  }
+  for (sorted in c(FALSE, TRUE)) {
+    expect_identical(startSites(grl, is.sorted = sorted && FALSE), ref_sites(grl, TRUE))
+    expect_identical(stopSites(grl), ref_sites(grl, FALSE))
+  }
+  expect_identical(names(startSites(grl, keep.names = TRUE)), names(grl))
+  gr <- startSites(grl, asGR = TRUE, keep.names = TRUE)
+  expect_identical(start(gr), ref_sites(grl, TRUE))
+  expect_identical(seqinfo(gr), seqinfo(grl))
+  expect_null(ORFik:::terminalSitesFast(GRangesList(), logical(0)))
+  expect_identical(ORFik:::terminalSitesFast(sortPerGroup(grl), strandBool(grl), TRUE),
+                   ref_sites(grl, TRUE))
+})

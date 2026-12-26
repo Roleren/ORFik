@@ -25,9 +25,12 @@ startSites <- function(grl, asGR = FALSE, keep.names = FALSE,
   }
   posIds <- strandBool(grl)
 
-  startSites <- rep(NA, length(grl))
-  startSites[posIds] <- firstStartPerGroup(grl[posIds], FALSE)
-  startSites[!posIds] <- firstEndPerGroup(grl[!posIds], FALSE)
+  startSites <- terminalSitesFast(grl, posIds, first = TRUE)
+  if (is.null(startSites)) {
+    startSites <- rep(NA, length(grl))
+    startSites[posIds] <- firstStartPerGroup(grl[posIds], FALSE)
+    startSites[!posIds] <- firstEndPerGroup(grl[!posIds], FALSE)
+  }
 
   if (asGR) {
     startSites <- GRanges(seqnames = seqnamesPerGroup(grl, FALSE),
@@ -66,9 +69,12 @@ stopSites <- function(grl, asGR = FALSE, keep.names = FALSE,
   }
   posIds <- strandBool(grl)
 
-  stopSites <- rep(NA, length(grl))
-  stopSites[posIds] <- lastExonEndPerGroup(grl[posIds], FALSE)
-  stopSites[!posIds] <- lastExonStartPerGroup(grl[!posIds], FALSE)
+  stopSites <- terminalSitesFast(grl, posIds, first = FALSE)
+  if (is.null(stopSites)) {
+    stopSites <- rep(NA, length(grl))
+    stopSites[posIds] <- lastExonEndPerGroup(grl[posIds], FALSE)
+    stopSites[!posIds] <- lastExonStartPerGroup(grl[!posIds], FALSE)
+  }
 
   if (asGR) {
     stopSites <- GRanges(seqnames = seqnamesPerGroup(grl, FALSE),
@@ -82,6 +88,31 @@ stopSites <- function(grl, asGR = FALSE, keep.names = FALSE,
   return(stopSites)
 }
 
+
+#' Start or stop site per group read from the unlisted ranges
+#'
+#' Fast path of startSites() / stopSites() for sorted GRangesLists: indexes
+#' the first (or last) range of each group directly instead of subsetting the
+#' list per strand (S4 subsetting dominated single gene calls).
+#' @param grl a sorted GRangesList
+#' @param posIds logical, strandBool(grl)
+#' @param first logical, TRUE: start sites, FALSE: stop sites
+#' @return integer vector, or NULL for empty input or empty groups (callers
+#' then use the general path)
+#' @keywords internal
+#' @noRd
+terminalSitesFast <- function(grl, posIds, first = TRUE) {
+  if (!is(grl, "CompressedGRangesList") || length(grl) == 0L) return(NULL)
+  part <- grl@partitioning
+  ends <- end(part)
+  if (any(width(part) == 0L)) return(NULL)
+  index <- if (first) ends - width(part) + 1L else ends
+  ranges <- grl@unlistData@ranges
+  st <- start(ranges)[index]
+  en <- end(ranges)[index]
+  # start site: start of "+", end of "-"; stop site: end of "+", start of "-"
+  if (first) ifelse(posIds, st, en) else ifelse(posIds, en, st)
+}
 
 #' Get the Start codons(3 bases) from a GRangesList of orfs grouped by orfs
 #'
