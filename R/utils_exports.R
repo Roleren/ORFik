@@ -477,8 +477,10 @@ setMethod("export.ofst", "data.frame",
 
             # Validate seqnames and strand factor
             strand_levels <- c("+", "-", "*")
-            if (!is.factor(x$strand)) x$strand <- factor(x$strand, levels = strand_levels)
-            if (!identical(levels(x$strand), strand_levels)) levels(x$strand) <- strand_levels
+            # Relabelling levels (levels<-) would swap strands of a factor
+            # with other level order, e.g. factor(c("+", "-", "*"))
+            if (!is.factor(x$strand) || !identical(levels(x$strand), strand_levels))
+              x$strand <- factor(as.character(x$strand), levels = strand_levels)
             if (!is.factor(x$seqnames)) x$seqnames <- factor(x$seqnames, levels = unique(x$seqnames))
 
             # Validate integer columns

@@ -59,8 +59,8 @@ getGRanges <- function(df, keep.extra.columns = TRUE, seqinfo = NULL) {
   if (is.null(levels(df$seqnames))) {
     df[, seqnames := factor(seqnames, levels = unique(seqnames))]
   }
-  if (is.null(levels(df$strand))) {
-    df[, strand := factor(strand, levels = c("+", "-", "*"))]
+  if (!identical(levels(df$strand), c("+", "-", "*"))) {
+    df[, strand := factor(as.character(strand), levels = c("+", "-", "*"))]
   }
   if (!is.null(seqinfo)) {
     stopifnot(is(seqinfo, "Seqinfo"))

@@ -29,3 +29,19 @@ test_that("fimport: data.table input with forward and reverse columns", {
   expect_error(fimport(data.table::data.table(a = fw, b = rv)), "2 columns")
   expect_error(fimport(data.table::data.table(forward = fw)), "2 columns")
 })
+
+test_that("export.ofst / getGRanges: strand factors with other level order keep their strands", {
+  tf <- tempfile(fileext = ".ofst")
+  d <- data.frame(seqnames = "1", start = 1:3, width = 1L,
+                  strand = factor(c("+", "-", "*")))
+  export.ofst(d, tf)
+  expect_identical(as.character(strand(import.ofst(tf))), c("+", "-", "*"))
+  d2 <- data.frame(seqnames = "1", start = 1:2, width = 1L,
+                   strand = factor(c("-", "+"), levels = c("-", "+")))
+  export.ofst(d2, tf)
+  expect_identical(as.character(strand(import.ofst(tf))), c("-", "+"))
+  g <- ORFik:::getGRanges(data.table::data.table(seqnames = "1", start = 1:2,
+    strand = factor(c("-", "+"), levels = c("-", "+"))))
+  expect_true(validObject(g))
+  expect_identical(as.character(strand(g)), c("-", "+"))
+})
