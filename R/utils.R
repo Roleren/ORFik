@@ -24,6 +24,19 @@ bedToGR <- function(x, skip.name = TRUE) {
   return(gr)
 }
 
+# Seqnames factor levels must equal the seqlevels of a given seqinfo (else
+# the object is invalid: seqlengths and chromosome codes do not match)
+.seqnames_match_seqinfo <- function(seqnames, seqinfo) {
+  levs <- seqlevels(seqinfo)
+  if (identical(levels(seqnames), levs)) return(seqnames)
+  used <- levels(seqnames)[tabulate(seqnames, nlevels(seqnames)) > 0L]
+  missing <- used[!(used %in% levs)]
+  if (length(missing))
+    stop("seqinfo is missing chromosomes of the ranges: ",
+         paste(head(missing, 5), collapse = ", "))
+  factor(as.character(seqnames), levels = levs)
+}
+
 #' Internal GRanges loader from fst data.frame
 #' @param df a data.frame/data.table with columns minimum 4 columns:
 #' seqnames, start, strand\cr
@@ -64,6 +77,7 @@ getGRanges <- function(df, keep.extra.columns = TRUE, seqinfo = NULL) {
   }
   if (!is.null(seqinfo)) {
     stopifnot(is(seqinfo, "Seqinfo"))
+    df[, seqnames := .seqnames_match_seqinfo(seqnames, seqinfo)]
   } else seqinfo <- Seqinfo(levels(df$seqnames))
 
   if (!is.null(df$NAMES)) df$NAMES <- NULL
@@ -127,6 +141,7 @@ getGAlignments <- function(df, seqinfo = NULL) {
   }
   if (!is.null(seqinfo)) {
     stopifnot(is(seqinfo, "Seqinfo"))
+    df[, seqnames := .seqnames_match_seqinfo(seqnames, seqinfo)]
   } else seqinfo <- Seqinfo(levels(df$seqnames))
 
   names <- df$NAMES
@@ -164,6 +179,7 @@ getGAlignmentsPairs <- function(df, strandMode = 0, seqinfo = NULL) {
   }
   if (!is.null(seqinfo)) {
     stopifnot(is(seqinfo, "Seqinfo"))
+    df$seqnames <- .seqnames_match_seqinfo(df$seqnames, seqinfo)
   } else seqinfo <- Seqinfo(levels(df$seqnames))
   names <- df$NAMES
   if (!is.null(df$NAMES)) df$NAMES <- NULL

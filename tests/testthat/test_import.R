@@ -64,3 +64,21 @@ test_that("getGAlignments / pairs: meta columns by name, any column order", {
   expect_identical(mcols(gp)$score, 2L)
   expect_identical(start(GenomicAlignments::first(gp)), 1L)
 })
+
+test_that("import.ofst: seqinfo with other chromosome order gives valid objects", {
+  tf <- tempfile(fileext = ".ofst")
+  si <- Seqinfo(c("1", "2", "3"), c(100L, 200L, 300L))
+  gr <- GRanges(c("2", "1"), IRanges(c(5, 6), width = 1), "+", score = 1:2)
+  export.ofst(gr, tf)
+  x <- import.ofst(tf, seqinfo = si)
+  expect_true(validObject(x))
+  expect_identical(as.character(seqnames(x)), c("2", "1"))
+  expect_identical(unname(seqlengths(x)[as.character(seqnames(x))]), c(200L, 100L))
+  ga <- GenomicAlignments::GAlignments(c("2", "1"), c(5L, 6L), c("3M", "3M"),
+                                       strand = c("+", "-"))
+  export.ofst(ga, tf)
+  y <- import.ofst(tf, seqinfo = si)
+  expect_true(validObject(y))
+  expect_identical(as.character(seqnames(y)), c("2", "1"))
+  expect_error(import.ofst(tf, seqinfo = Seqinfo("1", 100L)), "missing chromosomes")
+})
