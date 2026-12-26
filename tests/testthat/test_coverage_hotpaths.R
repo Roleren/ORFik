@@ -129,7 +129,8 @@ test_that("FST multi-range reader skips identity copies and equals the per-tile 
     tiles[, start_segment := pmax(start - i.start + 1, 1)]
     tiles[, end_segment := pmin(end - i.start + 1, i.end - i.start + 1)]
     tiles[, file := ifelse(strand == "+", file_forward, file_reverse)]
-    data.table::setorder(tiles, transcript_id, query_id, i.start, i.end)
+    tiles[, page_order := ifelse(strand == "-", -i.start, i.start)]
+    data.table::setorder(tiles, transcript_id, query_id, page_order, i.end)
     pieces <- ORFik:::.coverage_fst_read_tiles(tiles, NULL)
     groups <- split(seq_len(nrow(tiles)), factor(tiles$transcript_id, levels = seq_along(grl)))
     ref <- lapply(groups, function(rows) data.table::rbindlist(pieces[rows]))

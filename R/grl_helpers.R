@@ -806,7 +806,10 @@ coverageByTranscriptFST <- function(grl, fst_index, columns = NULL) {
   tiles[, start_segment := pmax(start - i.start + 1, 1)]
   tiles[, end_segment := pmin(end - i.start + 1, i.end - i.start + 1)]
   tiles[, file := ifelse(strand == "+", file_forward, file_reverse)]
-  setorder(tiles, transcript_id, query_id, i.start, i.end)
+  # Pages within an exon in transcript direction: an exon on the minus strand
+  # that spans several pages starts with the last page (each slice is reversed)
+  tiles[, page_order := ifelse(strand == "-", -i.start, i.start)]
+  setorder(tiles, transcript_id, query_id, page_order, i.end)
   fst::threads_fst(5, reset_after_fork = FALSE)
   if (.fst_multi_range_available()) {
     results <- .coverage_fst_read_multirange(tiles, columns, length(grl))
