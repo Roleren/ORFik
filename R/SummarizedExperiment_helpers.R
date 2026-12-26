@@ -95,11 +95,13 @@ makeSummarizedExperimentFromBam <- function(df, saveName = NULL,
   force(libraries)
   for (lib in library.names) { # For each sample
     message(lib)
+    # decided per library: a library without the weight column must not switch weights off for the next ones
+    lib_weight <- weight
     if (is.character(weight) & length(weight) == 1) {
       has_no_weights <- !(weight %in% colnames(mcols(get_lib_from_env(lib, envir))))
-      if (has_no_weights) weight <- NULL
+      if (has_no_weights) lib_weight <- NULL
     }
-    rawCounts[, (paste0(lib)) := countOverlapsW(tx, get_lib_from_env(lib, envir), weight = weight)]
+    rawCounts[, (paste0(lib)) := countOverlapsW(tx, get_lib_from_env(lib, envir), weight = lib_weight)]
   }
   res <- SummarizedExperimentExp(df, rawCounts, tx, library.names)
 

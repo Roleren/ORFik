@@ -61,3 +61,23 @@ test_that("metaWindow withFrames with drop.zero.dt and append.zeroes", {
   expect_equal(drop$score, full$score)
   expect_equal(drop$frame, full$frame)
 })
+
+count_test_experiment <- function() {
+  df <- ORFik.template.experiment()[9:10, ]
+  df@envir <- new.env()
+  tx <- GRangesList(t1 = GRanges("chr1", IRanges(1, 100), "+"), t2 = GRanges("chr1", IRanges(201, 300), "+"))
+  libs <- bamVarName(df)
+  # library 1 has no score column, library 2 has one
+  assign(libs[1], GRanges("chr1", IRanges(c(10, 20, 250), width = 1), "+"), envir = df@envir)
+  assign(libs[2], GRanges("chr1", IRanges(c(10, 250), width = 1), "+", score = c(5L, 7L)), envir = df@envir)
+  list(df = df, tx = tx, libs = libs)
+}
+
+test_that("makeSummarizedExperimentFromBam: a library without scores does not switch weights off for the next", {
+  x <- count_test_experiment()
+  se <- suppressMessages(ORFik:::makeSummarizedExperimentFromBam(x$df, region = x$tx, libraries = NULL,
+                                                                 library.names = x$libs))
+  m <- SummarizedExperiment::assay(se)
+  expect_equal(unname(m[, 1]), c(2, 1))
+  expect_equal(unname(m[, 2]), c(5, 7))
+})
