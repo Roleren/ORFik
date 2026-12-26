@@ -1,3 +1,19 @@
+ORFik 1.29.44
+=============
+
+    o New fst count tables (non-breaking, new functions only):
+      countTable_fst_write() stores one region of a count table in two fst
+      layouts, "gene" (libraries x transcripts, files of <= 2048
+      transcripts, isoforms of a gene together) and "library" (transcripts
+      x libraries); countTable_fst() reads genes / transcripts / libraries
+      or the whole table back exactly (matrix, data.table, long or
+      SummarizedExperiment); countTable_fst_regions() converts the
+      countTable_<region>.qs files of a QC folder; countTable_fst_index()
+      returns the transcript / library index; countTable_fst_append() adds
+      libraries in place with the fst fork. Human collection (111,092
+      transcripts x 6,827 libraries): one gene in ~3-8 ms warm instead of
+      a 2.1 s (warm) to 59 s (cold) qs load.
+
 ORFik 1.29.43
 =============
 

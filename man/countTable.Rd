@@ -95,6 +95,12 @@ design(df) # It is retrieved from ORFik exp design internally
 }
 \seealso{
 Other countTable: 
+\code{\link{countTable_fst}()},
+\code{\link{countTable_fst_append}()},
+\code{\link{countTable_fst_dir}()},
+\code{\link{countTable_fst_index}()},
+\code{\link{countTable_fst_regions}()},
+\code{\link{countTable_fst_write}()},
 \code{\link{countTable_regions}()}
 }
 \concept{countTable}
