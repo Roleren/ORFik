@@ -129,6 +129,8 @@ countTable_fst_dir <- function(df) {
 #' @param validate logical, default TRUE: read every written file back and compare it with the
 #' values written, exactly (error on any difference)
 #' @param source character or NULL, path recorded in the manifest (size and mtime)
+#' @param threads integer, fst and data.table threads during the write (default 4; restored
+#' afterwards; NULL keeps the current setting)
 #' @return invisibly the manifest (list)
 #' @family countTable
 #' @export
@@ -140,7 +142,7 @@ countTable_fst_dir <- function(df) {
 #' countTable_fst(dir, "mrna", genes = "g1")
 countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = NULL,
                                  chunk_size = 2048L, compress = 50L, layouts = c("gene", "library"),
-                                 validate = TRUE, source = if (is.character(x)) x else NULL) {
+                                 validate = TRUE, source = if (is.character(x)) x else NULL, threads = 4L) {
   stopifnot(is.character(region), length(region) == 1L, nzchar(region), !grepl("[/\\\\]", region))
   layouts <- match.arg(layouts, c("gene", "library"), several.ok = TRUE)
   chunk_size <- as.integer(chunk_size); stopifnot(chunk_size >= 1L)
@@ -149,6 +151,12 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
     out_dir <- countTable_fst_dir(dirname(x))
   }
   t0 <- proc.time()[["elapsed"]]
+  if (!is.null(threads)) {
+    # many short OpenMP regions (one per column): a few threads are faster than all cores on a busy host
+    old_fst <- fst::threads_fst(); old_dt <- data.table::getDTthreads()
+    fst::threads_fst(min(as.integer(threads), old_fst)); data.table::setDTthreads(min(as.integer(threads), old_dt))
+    on.exit({ fst::threads_fst(old_fst); data.table::setDTthreads(old_dt) }, add = TRUE)
+  }
   input <- .ctfst_as_matrix(x)
   m <- input$m
   source_type <- typeof(m)
@@ -159,6 +167,8 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
   if (!is.null(tx_names) && !anyNA(tx_names) && anyDuplicated(tx_names))
     stop("Row names (transcripts) of the count table are duplicated")
   colnames_m <- colnames(m)
+  # no dimnames from here on: column slices of a matrix with row names copy the names every time
+  dimnames(m) <- NULL
   # gene ids per row
   if (is.null(gene_ids)) {
     gid <- tx_names
@@ -204,7 +214,7 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
     d <- data.table::as.data.table(m)
     data.table::setnames(d, libs$fst_name)
     fst::write_fst(d, file.path(tmp, "by_library.fst"), compress = compress)
-    if (validate && !isTRUE(all.equal(fst::read_fst(file.path(tmp, "by_library.fst")), as.data.frame(d), check.attributes = FALSE, tolerance = 0)))
+    if (validate && !identical(as.list(fst::read_fst(file.path(tmp, "by_library.fst"))), as.list(d)))
       stop("Read-back of the library layout differs from the table")
     rm(d)
   }
@@ -229,7 +239,7 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
                    n_transcripts = n_tx, n_libraries = n_lib, storage = input$storage,
                    type = typeof(m), source_type = source_type, layouts = layouts, chunk_size = chunk_size, n_chunks = n_chunks,
                    compress = compress, has_gene_ids = !is.null(gene_ids), source = src,
-                   total = sum(as.numeric(m)), built_at = format(Sys.time(), "%Y-%m-%d %H:%M:%S UTC", tz = "UTC"),
+                   total = sum(colSums(m)), built_at = format(Sys.time(), "%Y-%m-%d %H:%M:%S UTC", tz = "UTC"),
                    orfik_version = as.character(utils::packageVersion("ORFik")),
                    seconds_write = proc.time()[["elapsed"]] - t0)
   # validate: every file was read back right after writing and compared with what was written
@@ -554,7 +564,7 @@ countTable_fst_append <- function(path, region = "mrna", x, compress = NULL) {
   fst::write_fst(libs, file.path(d, "libraries.fst.tmp"), compress = man$compress)
   file.rename(file.path(d, "libraries.fst.tmp"), file.path(d, "libraries.fst"))
   man$n_libraries <- nrow(libs)
-  man$total <- man$total + sum(as.numeric(m))
+  man$total <- man$total + sum(colSums(m))
   man$appended <- c(man$appended, list(list(n = ncol(m), at = format(Sys.time(), "%Y-%m-%d %H:%M:%S UTC", tz = "UTC"))))
   man$source <- NULL
   saveRDS(man, file.path(d, "manifest.rds.tmp"))

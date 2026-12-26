@@ -13,7 +13,8 @@ countTable_fst_write(
   compress = 50L,
   layouts = c("gene", "library"),
   validate = TRUE,
-  source = if (is.character(x)) x else NULL
+  source = if (is.character(x)) x else NULL,
+  threads = 4L
 )
 }
 \arguments{
@@ -39,6 +40,9 @@ together and can be read by gene. NULL: every transcript is its own gene.}
 values written, exactly (error on any difference)}
 
 \item{source}{character or NULL, path recorded in the manifest (size and mtime)}
+
+\item{threads}{integer, fst and data.table threads during the write (default 4; restored
+afterwards; NULL keeps the current setting)}
 }
 \value{
 invisibly the manifest (list)
