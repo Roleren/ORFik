@@ -15,3 +15,28 @@ test_that("scaledWindowPositions caps each window at its own scaleTo (vector sca
   # every position of b is ceiling(14 / 41 * p), capped at 14
   expect_equal(d[genes == 2]$position, pmin(ceiling((14 / 41) * seq_len(41)), 14))
 })
+
+test_that("scaledWindowPositions / splitIn3Tx: drop.zero.dt = TRUE gives the same bin means as FALSE", {
+  grl <- GRangesList(a = GRanges("chr1", IRanges(c(1, 101), c(80, 320)), "+"),
+                     b = GRanges("chr1", IRanges(c(1001, 1501), c(1300, 1567)), "-"),
+                     c = GRanges("chr2", IRanges(1, 61), "+"))
+  set.seed(7)
+  pos <- c(sample(c(1:80, 101:320), 50, TRUE), sample(c(1001:1300, 1501:1567), 80, TRUE))
+  reads <- GRanges(c(rep("chr1", 130), rep("chr2", 20)),
+                   IRanges(c(pos, sample(1:61, 20, TRUE)), width = 1),
+                   c(rep("+", 50), rep("-", 80), rep("+", 20)), score = sample(1:5, 150, TRUE))
+  for (scaleTo in list(100, 40, c(30, 50, 100))) {
+    full <- scaledWindowPositions(grl, reads, scaleTo, drop.zero.dt = FALSE)
+    drop <- scaledWindowPositions(grl, reads, scaleTo, drop.zero.dt = TRUE)
+    m <- merge(full, drop, by = c("genes", "position"), suffixes = c(".full", ".drop"))
+    expect_equal(nrow(m), nrow(drop))
+    expect_equal(nrow(drop), nrow(full[score > 0]))
+    expect_equal(m$score.drop, m$score.full)
+  }
+  a <- ORFik:::splitIn3Tx(grl, grl, grl, reads, drop.zero.dt = FALSE)
+  b <- ORFik:::splitIn3Tx(grl, grl, grl, reads, drop.zero.dt = TRUE)
+  sa <- coverageScorings(a, "transcriptNormalized")
+  sb <- coverageScorings(b, "transcriptNormalized")
+  m <- merge(sa, sb, by = c("fraction", "position", "feature"), suffixes = c(".full", ".drop"))
+  expect_equal(m$score.drop, m$score.full)
+})

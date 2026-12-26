@@ -257,7 +257,40 @@ scaledWindowPositions <- function(grl, reads, scaleTo = 100,
   }
 
   # mean counts per position per group
+  if (drop.zero.dt && identical(scoring, "meanPos") && nrow(cov) > 0) {
+    # Zero positions were dropped, so a mean over the remaining rows would average only the covered
+    # positions of a bin: divide the bin sum by the number of window positions in that bin instead
+    # (same values as drop.zero.dt = FALSE, without the zero rows).
+    res <- cov[, .(score = sum(count, na.rm = TRUE)), by = list(genes, position)]
+    res[, score := score / scaled_bin_sizes(genes, position, widthPerGroup(grl, FALSE), scaleTo)]
+    return(res[])
+  }
   return(coverageScorings(cov, scoring, copy.dt = FALSE))
+}
+
+#' Number of window positions in each scaled bin
+#'
+#' For scaledWindowPositions: position p of a window of width w goes to bin
+#' min(ceiling((scaleTo / w) * p), scaleTo); counted exactly with the same floating point
+#' expression over a small candidate range of positions around each bin.
+#' @param genes integer, window index per bin
+#' @param bins numeric, the scaled bins
+#' @param widths integer, width of every window
+#' @param scaleTo numeric, length 1 or length(widths)
+#' @return integer, number of positions in each bin
+#' @keywords internal
+#' @noRd
+scaled_bin_sizes <- function(genes, bins, widths, scaleTo) {
+  f <- (scaleTo / widths)[genes]
+  w <- widths[genes]
+  s <- if (length(scaleTo) == 1) rep.int(scaleTo, length(genes)) else scaleTo[genes]
+  lo <- pmax(1, floor((bins - 1) * w / s) - 1)
+  hi <- pmin(w, ceiling(bins * w / s) + 1)
+  len <- as.integer(pmax(hi - lo + 1, 0))
+  id <- rep.int(seq_along(lo), len)
+  p <- rep.int(lo, len) + (sequence(len) - 1)
+  b <- pmin(ceiling(f[id] * p), s[id])
+  tabulate(id[b == bins[id]], nbins = length(lo))
 }
 
 #' Add a coverage scoring scheme
