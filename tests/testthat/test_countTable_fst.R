@@ -114,3 +114,18 @@ test_that("countTable_fst_append adds libraries in place (fst fork)", {
   expect_equal(countTable_fst_index(dir, "mrna", "manifest")$n_libraries, 5L)
   expect_error(countTable_fst_append(dir, "mrna", x$m[1:3, 1:2]), "exactly the table's transcripts")
 })
+
+test_that("many-gene queries (split index) equal few-gene queries", {
+  set.seed(9)
+  m <- matrix(rpois(120 * 4, 2), 120, 4, dimnames = list(paste0("tx", 1:120), paste0("L", 1:4)))
+  storage.mode(m) <- "integer"
+  g <- paste0("g", rep(1:60, each = 2))
+  dir <- tempfile("ctfst")
+  countTable_fst_write(m, dir, "cds", gene_ids = g, chunk_size = 16L)
+  q <- paste0("g", c(60:1))
+  big <- countTable_fst(dir, "cds", genes = q)
+  small <- do.call(rbind, lapply(q, function(x) countTable_fst(dir, "cds", genes = x)))
+  expect_identical(big, small)
+  expect_identical(big, m[order(-as.integer(sub("g", "", g)), seq_along(g)), ])
+  expect_identical(countTable_fst(dir, "cds", genes = q, layout = "library"), big)
+})

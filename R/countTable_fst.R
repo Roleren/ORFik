@@ -312,9 +312,10 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
     stop("Unsupported fst count table format in ", d, " (version ", man$version, ")")
   tx <- fst::read_fst(file.path(d, "transcripts.fst"), as.data.table = TRUE)
   libs <- fst::read_fst(file.path(d, "libraries.fst"), as.data.table = TRUE)
-  val <- list(manifest = man, tx = tx, libs = libs,
-              tx_pos = stats::setNames(seq_len(nrow(tx)), tx$tx_name),
-              gene_rows = split(seq_len(nrow(tx)), tx$gene_id))
+  val <- new.env(parent = emptyenv())
+  val$manifest <- man; val$tx <- tx; val$libs <- libs
+  val$tx_pos <- stats::setNames(seq_len(nrow(tx)), tx$tx_name)
+  val$gene_rows <- NULL  # split by gene on the first query of many genes (~0.2 s for 100k rows)
   # one entry per directory: drop older keys of the same directory
   for (k in ls(.ctfst_cache)) if (startsWith(k, paste0(normalizePath(d), " "))) rm(list = k, envir = .ctfst_cache)
   assign(key, val, envir = .ctfst_cache)
@@ -345,10 +346,18 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
   rows <- NULL
   if (!is.null(genes)) {
     genes <- as.character(genes)
-    found <- genes %in% names(idx$gene_rows)
+    if (length(genes) > 50L) {
+      if (is.null(idx$gene_rows)) idx$gene_rows <- split(seq_len(nrow(idx$tx)), idx$tx$gene_id)
+      found <- genes %in% names(idx$gene_rows)
+      rows <- as.integer(unlist(idx$gene_rows[genes[found]], use.names = FALSE))
+    } else {
+      # a few genes: one scan each is faster than splitting the whole index
+      hits <- lapply(genes, function(g) which(idx$tx$gene_id == g))
+      found <- lengths(hits) > 0L
+      rows <- as.integer(unlist(hits, use.names = FALSE))
+    }
     if (!all(found)) warning(sum(!found), " gene(s) not in the table: ",
                              paste(utils::head(genes[!found], 5), collapse = ", "), call. = FALSE)
-    rows <- as.integer(unlist(idx$gene_rows[genes[found]], use.names = FALSE))
   }
   if (!is.null(transcripts)) {
     if (is.numeric(transcripts)) {
@@ -423,7 +432,9 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
 #' @param layout "auto" (default): gene layout for up to \code{gene_layout_max} transcripts,
 #' else library layout; or "gene" / "library"
 #' @param gene_layout_max integer, default 2000
-#' @param threads integer, fst threads during the read (default 4; restored afterwards)
+#' @param threads integer or NULL, fst threads during the read (restored afterwards). NULL
+#' (default): 4 for the gene layout (many small columns: few threads are faster), all fst
+#' threads for the library layout (large columns: decompression scales)
 #' @return see type. Rows in query order (genes: their transcripts in table order), all rows when
 #' no genes / transcripts are given.
 #' @family countTable
@@ -438,7 +449,7 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
 countTable_fst <- function(path, region = "mrna", genes = NULL, transcripts = NULL, libraries = NULL,
                            type = c("matrix", "data.table", "long", "summarized"),
                            layout = c("auto", "gene", "library"), gene_layout_max = 2000L,
-                           threads = 4L) {
+                           threads = NULL) {
   type <- match.arg(type); layout <- match.arg(layout)
   d <- .ctfst_region_dir(path, region)
   idx <- .ctfst_index(d)
@@ -450,10 +461,9 @@ countTable_fst <- function(path, region = "mrna", genes = NULL, transcripts = NU
       if ("library" %in% man$layouts) "library" else "gene"
   }
   if (!layout %in% man$layouts) stop("Layout '", layout, "' was not written for ", d)
-  if (!is.null(threads)) {
-    old <- fst::threads_fst(); fst::threads_fst(min(as.integer(threads), old))
-    on.exit(fst::threads_fst(old), add = TRUE)
-  }
+  if (is.null(threads)) threads <- if (layout == "gene") 4L else fst::threads_fst()
+  old <- fst::threads_fst(); fst::threads_fst(min(as.integer(threads), old))
+  on.exit(fst::threads_fst(old), add = TRUE)
   m <- if (layout == "gene") {
     .ctfst_read_gene(d, man, if (is.null(rows)) seq_len(nrow(idx$tx)) else rows, lib_rows, idx$libs, idx$tx)
   } else .ctfst_read_library(d, man, rows, lib_rows, idx$libs, idx$tx)

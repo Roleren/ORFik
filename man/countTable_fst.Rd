@@ -13,7 +13,7 @@ countTable_fst(
   type = c("matrix", "data.table", "long", "summarized"),
   layout = c("auto", "gene", "library"),
   gene_layout_max = 2000L,
-  threads = 4L
+  threads = NULL
 )
 }
 \arguments{
@@ -39,7 +39,9 @@ else library layout; or "gene" / "library"}
 
 \item{gene_layout_max}{integer, default 2000}
 
-\item{threads}{integer, fst threads during the read (default 4; restored afterwards)}
+\item{threads}{integer or NULL, fst threads during the read (restored afterwards). NULL
+(default): 4 for the gene layout (many small columns: few threads are faster), all fst
+threads for the library layout (large columns: decompression scales)}
 }
 \value{
 see type. Rows in query order (genes: their transcripts in table order), all rows when
