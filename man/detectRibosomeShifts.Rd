@@ -28,7 +28,8 @@ detectRibosomeShifts(
   check.shifts = TRUE,
   plausible.offsets = shift_plausible_offsets(),
   cds.frame = TRUE,
-  frame.only = FALSE
+  frame.only = FALSE,
+  refine.reference = FALSE
 )
 }
 \arguments{
@@ -132,6 +133,12 @@ Lengths with too few CDS reads (< 200) or no dominant class use the start codon 
 \item{frame.only}{logical, default FALSE. Passed to the check (see \code{\link{shift_check}}):
 TRUE corrects only the frame (no codon choice from 5' end start / stop codon peaks), use it for
 prokaryotes (\code{\link{shift_is_prokaryote}}).}
+
+\item{refine.reference}{logical, default FALSE. After detection (and the check), refine every
+read length against the 3 most abundant lengths by cross-correlating their P-sites in the CDS
+bodies (\code{\link{shift_refine_by_reference}}): finds offsets outside the footprint geometry
+range, e.g. 3'-anchored 20-22 nt fragments whose P-site is 3-5 nt from the 5' end. The decisions
+are attached as attribute "shift_refine".}
 }
 \value{
 a data.table with lengths of footprints and their predicted
@@ -209,6 +216,7 @@ Other pshifting:
 \code{\link{shiftPlots}()},
 \code{\link{shift_is_prokaryote}()},
 \code{\link{shift_plausible_offsets}()},
+\code{\link{shift_refine_by_reference}()},
 \code{\link{shifts_load}()},
 \code{\link{shifts_save}()}
 }

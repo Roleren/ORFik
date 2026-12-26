@@ -31,7 +31,8 @@ shiftFootprintsByExperiment(
   check.shifts = TRUE,
   plausible.offsets = shift_plausible_offsets(organism(df)),
   mito = check.shifts,
-  frame.only = shift_is_prokaryote(organism(df))
+  frame.only = shift_is_prokaryote(organism(df)),
+  refine.reference = FALSE
 )
 }
 \arguments{
@@ -151,6 +152,9 @@ decisions are written to out.dir/shift_check.csv.}
 \item{frame.only}{logical, default \code{shift_is_prokaryote(organism(df))}. Frame-only correction
 in the check (no codon choice from 5' end start codon peaks, which do not identify the codon in
 MNase prokaryote libraries), see \code{\link{shift_check}}.}
+
+\item{refine.reference}{logical, default FALSE, see \code{\link{detectRibosomeShifts}}.
+Only used for libraries whose offsets are detected (not in shift.list).}
 }
 \value{
 NULL (Objects are saved to out.dir/pshited/"name_pshifted.ofst",
@@ -197,6 +201,7 @@ Other pshifting:
 \code{\link{shiftPlots}()},
 \code{\link{shift_is_prokaryote}()},
 \code{\link{shift_plausible_offsets}()},
+\code{\link{shift_refine_by_reference}()},
 \code{\link{shifts_load}()},
 \code{\link{shifts_save}()}
 }

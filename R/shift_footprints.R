@@ -161,6 +161,11 @@ shiftFootprints <- function(footprints, shifts, sort = TRUE) {
 #' @param frame.only logical, default FALSE. Passed to the check (see \code{\link{shift_check}}):
 #' TRUE corrects only the frame (no codon choice from 5' end start / stop codon peaks), use it for
 #' prokaryotes (\code{\link{shift_is_prokaryote}}).
+#' @param refine.reference logical, default FALSE. After detection (and the check), refine every
+#' read length against the 3 most abundant lengths by cross-correlating their P-sites in the CDS
+#' bodies (\code{\link{shift_refine_by_reference}}): finds offsets outside the footprint geometry
+#' range, e.g. 3'-anchored 20-22 nt fragments whose P-site is 3-5 nt from the 5' end. The decisions
+#' are attached as attribute "shift_refine".
 #' @return a data.table with lengths of footprints and their predicted
 #' coresponding offsets
 #' @family pshifting
@@ -212,7 +217,7 @@ detectRibosomeShifts <- function(footprints, txdb, start = TRUE, stop = FALSE,
   firstN = 150L, tx = NULL, min_reads = 1000, min_reads_TIS = 50, accepted.lengths = 26:34,
   heatmap = FALSE, must.be.periodic = TRUE, strict.fft = TRUE, verbose = FALSE,
   check.shifts = TRUE, plausible.offsets = shift_plausible_offsets(),
-  cds.frame = TRUE, frame.only = FALSE) {
+  cds.frame = TRUE, frame.only = FALSE, refine.reference = FALSE) {
 
   txdb <- loadTxdb(txdb)
   cds <- loadRegion(txdb, part = "cds", names.keep = txNames)
@@ -336,6 +341,21 @@ detectRibosomeShifts <- function(footprints, txdb, start = TRUE, stop = FALSE,
     offset <- shift_check_library(offset, tis_dt, tab, footprints, cds, tx,
                                   plausible.offsets, verbose, frames = frames, frame.only = frame.only)
   }
+  if (refine.reference && start && nrow(offset) > 1) {
+    chk <- attr(offset, "shift_check")
+    ref <- shift_refine_by_reference(footprints, offset, cds)
+    changed <- ref$log[decision == "changed"]
+    if (nrow(changed) > 0)
+      message("P-shift reference refinement changed read lengths: ",
+              paste0(changed$fraction, ": ", changed$current, " -> ", changed$best, collapse = ", "))
+    if (verbose) {
+      message("P-shift reference refinement (per read length):")
+      print(ref$log)
+    }
+    offset <- as.data.table(ref$shifts)
+    if (!is.null(chk)) setattr(offset, "shift_check", chk)
+    setattr(offset, "shift_refine", ref$log)
+  }
   return(offset)
 }
 
@@ -387,6 +407,8 @@ detectRibosomeShifts <- function(footprints, txdb, start = TRUE, stop = FALSE,
 #' With check.shifts or mito, detection and shifting run as two passes: lengths of a library
 #' without own evidence fall back to the sibling (study) consensus for that length, and all
 #' decisions are written to out.dir/shift_check.csv.
+#' @param refine.reference logical, default FALSE, see \code{\link{detectRibosomeShifts}}.
+#' Only used for libraries whose offsets are detected (not in shift.list).
 #' @param frame.only logical, default \code{shift_is_prokaryote(organism(df))}. Frame-only correction
 #' in the check (no codon choice from 5' end start codon peaks, which do not identify the codon in
 #' MNase prokaryote libraries), see \code{\link{shift_check}}.
@@ -430,7 +452,8 @@ shiftFootprintsByExperiment <- function(df,
                                         verbose = FALSE, check.shifts = TRUE,
                                         plausible.offsets = shift_plausible_offsets(organism(df)),
                                         mito = check.shifts,
-                                        frame.only = shift_is_prokaryote(organism(df))) {
+                                        frame.only = shift_is_prokaryote(organism(df)),
+                                        refine.reference = FALSE) {
   path <- dir_trailing_slash(out.dir) # file names are paste0(path, <lib>), so "/" must end it
   dir.create(path, showWarnings = FALSE, recursive = TRUE)
   if (!dir.exists(path)) stop(paste("out.dir", out.dir, "does not exist!"))
@@ -461,7 +484,8 @@ shiftFootprintsByExperiment <- function(df,
                                        minThreeUTR, firstN, min_reads, min_reads_TIS, accepted.lengths,
                                        output_format, heatmap, tx, shift.list, must.be.periodic, txNames,
                                        strict.fft, verbose, check.shifts, plausible.offsets, mito,
-                                       log, BPPARAM, frame.only = frame.only)
+                                       log, BPPARAM, frame.only = frame.only,
+                                       refine.reference = refine.reference)
   } else {
     shifts <- bplapply(rfpFiles,
              FUN = function(file, path, df, start, stop,
@@ -470,7 +494,7 @@ shiftFootprintsByExperiment <- function(df,
                             accepted.lengths, output_format,
                             heatmap, tx, shift.list,
                             must.be.periodic, txNames, strict.fft,
-                            verbose = verbose
+                            verbose = verbose, refine.reference = FALSE
                             ) {
       message(file)
       rfp <- fimport(file)
@@ -487,7 +511,7 @@ shiftFootprintsByExperiment <- function(df,
                                        heatmap = heatmap, tx = tx,
                                        must.be.periodic = must.be.periodic,
                                        strict.fft = strict.fft, verbose = verbose,
-                                       check.shifts = FALSE)
+                                       check.shifts = FALSE, refine.reference = refine.reference)
       }
 
       shifted <- shiftFootprints(rfp, shifts)
@@ -501,7 +525,8 @@ shiftFootprintsByExperiment <- function(df,
        accepted.lengths = accepted.lengths, output_format = output_format,
        heatmap = heatmap, must.be.periodic = must.be.periodic,
        strict.fft = strict.fft, verbose = verbose, tx = tx,
-       shift.list = shift.list, txNames = txNames, BPPARAM = BPPARAM)
+       shift.list = shift.list, txNames = txNames, refine.reference = refine.reference,
+       BPPARAM = BPPARAM)
   }
   if (log) {
     fileConn<-file(paste0(path, "pshifting_arguments.txt"), "w")

@@ -1,3 +1,23 @@
+ORFik 1.29.44
+=============
+
+    o shift_refine_by_reference() (new, exported) and the opt-in argument
+      refine.reference = FALSE of detectRibosomeShifts() and
+      shiftFootprintsByExperiment(): refine the P-site offset of each read
+      length by cross-correlating its candidate P-sites with the P-sites of
+      the 3 most abundant (reference) lengths over the CDS bodies of the
+      best covered transcripts (candidates -20..-1). The detector and its
+      check only consider offsets inside the footprint geometry range
+      (-15..-9) and choose them from start / stop codon peaks; 20-22 nt
+      reads that are 3'-anchored fragments (P-site 3-5 nt from the 5' end,
+      no initiation peak) therefore kept the typical -12 and landed 2-3
+      codons downstream of every elongating ribosome. A length is changed
+      only when the new register wins clearly (>= 1.5x the current offset
+      and the best candidate outside +-1 nt, >= 2x the median); mixtures of
+      two registers are kept. action = "drop" removes contradicted lengths
+      instead. Decisions: attribute "shift_refine" and
+      out.dir/shift_refine.csv. Defaults unchanged.
+
 ORFik 1.29.43
 =============
 
