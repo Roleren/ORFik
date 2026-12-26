@@ -248,10 +248,12 @@ scaledWindowPositions <- function(grl, reads, scaleTo = 100,
   if (length(scaleTo) == 1) {
     cov[position > scaleTo, position := scaleTo]
   } else {
-    if (any(cov[, .(max = max(position)), by = genes]$max > scaleTo)) {
-      index <- cov[, .(ind = which.max(position)), by = genes]$ind
-      cov[index, position := scaleTo]
-    }
+    # Cap every window at its own scaleTo (floating point can give scaleTo + 1 at the last position).
+    # Before, the per-gene maxima were compared with the whole scaleTo vector and the rows to cap were
+    # chosen by their index inside the gene, so other genes' rows were changed and the overshoot stayed.
+    cap <- as.numeric(scaleTo)[cov$genes]
+    over <- which(cov$position > cap)
+    if (length(over) > 0) data.table::set(cov, over, "position", cap[over])
   }
 
   # mean counts per position per group
