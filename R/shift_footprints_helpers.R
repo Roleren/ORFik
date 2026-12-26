@@ -369,10 +369,12 @@ shifts_save <- function(shifts, folder) {
 
   shift_table_path <- pasteDir(file.path(folder, "shifting_table.rds"))
   if (file.exists(shift_table_path)) {
+    # Keep the entries of libraries not in this call (e.g. a subset of the experiment was re-shifted, or new
+    # libraries were added): update existing entries in place, append new ones. Before ORFik 1.29.44 the old
+    # table was overwritten whenever a new name was not already in it, dropping the other libraries' offsets.
     old_shifts <- readRDS(shift_table_path)
-    identical_libs <- identical(names(shifts), names(old_shifts))
-    is_subset <- all(names(shifts) %in% names(old_shifts))
-    if (!identical_libs & is_subset) {
+    if (length(old_shifts) > 0 && !is.null(names(old_shifts))) {
+      names(old_shifts) <- pasteDir(names(old_shifts))
       old_shifts[names(shifts)] <- shifts
       shifts <- old_shifts
     }

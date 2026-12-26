@@ -1,0 +1,28 @@
+context("shifts_save keeps other libraries")
+library(ORFik)
+
+test_that("shifts_save keeps entries of libraries not in the call", {
+  d <- file.path(tempdir(), paste0("shifts_save_", Sys.getpid()))
+  dir.create(d, showWarnings = FALSE)
+  on.exit(unlink(d, recursive = TRUE))
+  tab <- function(o) data.frame(fraction = 28:30, offsets_start = o)
+  shifts_save(list("/x/A.ofst" = tab(-12), "/x/B.ofst" = tab(-12)), d)
+  # a new library (not in the old table) plus a re-shifted one
+  shifts_save(list("/x/C.ofst" = tab(-13), "/x/B.ofst" = tab(-11)), d)
+  res <- readRDS(file.path(d, "shifting_table.rds"))
+  expect_setequal(names(res), c("/x/A.ofst", "/x/B.ofst", "/x/C.ofst"))
+  expect_equal(res[["/x/A.ofst"]]$offsets_start, rep(-12, 3))
+  expect_equal(res[["/x/B.ofst"]]$offsets_start, rep(-11, 3))
+  expect_equal(res[["/x/C.ofst"]]$offsets_start, rep(-13, 3))
+  # subset update (old behaviour kept)
+  shifts_save(list("/x/A.ofst" = tab(-14)), d)
+  res <- readRDS(file.path(d, "shifting_table.rds"))
+  expect_equal(names(res)[1:2], c("/x/A.ofst", "/x/B.ofst"))
+  expect_equal(res[["/x/A.ofst"]]$offsets_start, rep(-14, 3))
+  # old keys written with a double slash still match
+  saveRDS(list("/x//A.ofst" = tab(-12)), file.path(d, "shifting_table.rds"))
+  shifts_save(list("/x/A.ofst" = tab(-9)), d)
+  res <- readRDS(file.path(d, "shifting_table.rds"))
+  expect_equal(names(res), "/x/A.ofst")
+  expect_equal(res[[1]]$offsets_start, rep(-9, 3))
+})
