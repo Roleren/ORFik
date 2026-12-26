@@ -615,7 +615,7 @@ coveragePerTiling <- function(grl, reads, is.sorted = FALSE,
 coverage_points_per_tiling <- function(grl, reads, weight) {
   if (!is(reads, "GRanges") || !is(grl, "GRangesList") || length(grl) == 0) return(NULL)
   if (identical(attr(reads, "rna_strand"), "unstranded")) return(NULL)
-  if (length(reads) == 0 || any(width(reads) != 1L) || !all(as.integer(strand(reads)) %in% 1:2)) return(NULL)
+  if (length(reads) == 0 || any(width(reads) != 1L) || !all(runValue(strand(reads)) %in% c("+", "-"))) return(NULL)
   w <- if (is.character(weight)) mcols(reads)[[weight[1]]] else weight
   if (!(is.integer(w) || is.double(w)) || !(length(w) %in% c(1L, length(reads))) || anyNA(w)) return(NULL)
   ex <- unlist(grl, use.names = FALSE)
@@ -634,7 +634,10 @@ coverage_points_per_tiling <- function(grl, reads, weight) {
   q <- queryHits(hits); h <- subjectHits(hits)
   if (length(q) == 0) return(NULL)   # keep the genome path's type for empty input
   pos <- start(reads)[q]
-  idx <- ex_off[h] + ifelse(ex_strand[h] == 1L, pos - start(ex)[h], end(ex)[h] - pos) + 1L
+  off <- pos - start(ex)[h]
+  minus <- which(ex_strand[h] == 2L)
+  off[minus] <- end(ex)[h[minus]] - pos[minus]
+  idx <- ex_off[h] + off + 1L
   wq <- if (length(w) == 1L) w else w[q]
   flat <- coverage(IRanges(idx, width = 1L), width = as.integer(total), weight = wq)
   res <- relist(flat, PartitioningByWidth(as.integer(widthPerGroup(grl, FALSE))))
@@ -739,7 +742,7 @@ coverage_to_dt <- function(coverage, keep.names = TRUE,
 
     count[, genes := ORFik::groupings(coverage)]
     if (length(window_size) != 1) { # different size windows
-      count[, position := seq_len(.N), by = genes]
+      count[, position := sequence(lengths(coverage, use.names = FALSE))]
     } else { # all same size
       count[, position := rep.int(seq.int(window_size), length(coverage))]
     }
@@ -753,7 +756,10 @@ coverage_to_dt <- function(coverage, keep.names = TRUE,
     }
   }
   if (withFrames) {
-    count[, frame := (position - 1) %% 3]
+    # integer modulo is ~5x faster; same double values as (position - 1) %% 3
+    if (is.integer(count$position)) {
+      count[, frame := as.numeric((position - 1L) %% 3L)]
+    } else count[, frame := (position - 1) %% 3]
   }
   if (!is.null(fraction)) count[, fraction := fraction]
 
