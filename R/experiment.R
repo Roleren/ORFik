@@ -317,9 +317,12 @@ filepath <- function(df, type, basename = FALSE,
                   pshifted = "pshifted/")
   if (length(base_folders) == 1) base_folders <- rep(base_folders, nrow(df))
 
-  paths <- lapply(df$filepath, function(file)
-    filepath_internal(file, df, type, base_folders, suffix_stem, rel_folder,
-                      basename, fallback))
+  # Row index passed on: no per-library which() over all rows and no
+  # per-library experiment row subset (df[i,] was ~1.5 ms per library)
+  files <- df$filepath
+  paths <- lapply(seq_along(files), function(i)
+    filepath_internal(files[i], df, type, base_folders, suffix_stem, rel_folder,
+                      basename, fallback, i = i))
 
   if (all(lengths(paths) == 1)) {
     paths <- unlist(paths)
@@ -328,11 +331,10 @@ filepath <- function(df, type, basename = FALSE,
 }
 
 filepath_internal <- function(x, df, type, base_folders, suffix_stem, rel_folder,
-                              basename, fallback) {
+                              basename, fallback, i = which(df$filepath == x)) {
   # pshifted files are normally named <stem>_pshifted.<format>
   if (all(suffix_stem == "AUTO")) suffix_stem <-
       if (type == "pshifted") c("_pshifted", "") else c("", "_pshifted")
-  i <- which(df$filepath == x)
   base_folder <- base_folders[i]
   name_stem <- remove.file_ext(x, basename = TRUE)
   found_valid_file <- FALSE
@@ -400,13 +402,13 @@ filepath_internal <- function(x, df, type, base_folders, suffix_stem, rel_folder
   }
   if (type == "default") {
     default_lib <- file.path(base_folder, basename(x))
-    rev_input <- df[i,]$reverse
+    rev_input <- df$reverse[i]
     if (file.exists(default_lib)) {
       input <- default_lib
       if (!is.null(rev_input) && (rev_input != "")) {
         default_lib_rev <- file.path(base_folder, basename(rev_input))
         if (!file.exists(default_lib_rev)) {
-          rev_input <- df[i,]$reverse
+          rev_input <- df$reverse[i]
         }
       }
     } else {

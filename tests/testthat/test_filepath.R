@@ -37,3 +37,21 @@ test_that("filepath pshifted: a format of the first suffix wins over the second 
   file.create(bw); file.create(f$plain)
   expect_identical(unname(filepath(f$df, "pshifted", base_folders = f$base)), bw)
 })
+
+test_that("filepath: per-row paths match the per-file lookup (row index speedup)", {
+  df <- ORFik.template.experiment()
+  for (type in c("default", "ofst", "pshifted")) {
+    old <- lapply(df$filepath, function(x)
+      ORFik:::filepath_internal(x, df, type, rep(libFolder(df), nrow(df)), "AUTO",
+        c(cov = "cov_RLE/", covqs = "cov_RLE/", covl = "cov_RLE_List/",
+          covlqs = "cov_RLE_List/", bigwig = "bigwig/", pshifted = "pshifted/"),
+        FALSE, type != "default"))
+    expect_identical(filepath(df, type), unlist(old))
+  }
+  # With a reverse column (paired files): forward and reverse per row, in row order
+  dfr <- df
+  dfr@listData$reverse <- rev(df$filepath)
+  paths <- filepath(dfr, "default")
+  expect_identical(paths, lapply(seq_len(nrow(df)), function(i)
+    c(df$filepath[i], rev(df$filepath)[i])))
+})
