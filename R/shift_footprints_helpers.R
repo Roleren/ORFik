@@ -164,6 +164,33 @@ percentage_to_ratio <- function(top_tx, cds, minimum.cds = 1000) {
   return(top_tx)
 }
 
+# P-sites (1 nt GRanges, mcols of footprints kept) at 1-based position shiftsAll from the 5' end of each read,
+# counted along the aligned query bases (soft clips removed, introns skipped). Same result as
+# resize(GRanges(shift_narrow(footprints, shiftsAll)), width = 1). Reads with only M (and soft clips at the
+# ends) are placed arithmetically; reads with N / D / I (and other operations) go through shift_narrow.
+# GRanges input (no cigar): position along the range.
+shift_psites <- function(footprints, shiftsAll) {
+  minus <- as.logical(strand(footprints) == "-")
+  if (is(footprints, "GAlignments")) {
+    cig <- cigar(footprints)
+    u <- unique(cig)
+    simple <- grepl("^([0-9]+S)?[0-9]+M([0-9]+S)?$", u)[match(cig, u)]
+  } else if (is(footprints, "GRanges")) {
+    simple <- rep(TRUE, length(footprints))
+  } else simple <- rep(FALSE, length(footprints))
+  pos <- integer(length(footprints))
+  st <- start(footprints); en <- end(footprints)
+  plus_simple <- simple & !minus; minus_simple <- simple & minus
+  pos[plus_simple] <- st[plus_simple] + shiftsAll[plus_simple] - 1L
+  pos[minus_simple] <- en[minus_simple] - shiftsAll[minus_simple] + 1L
+  if (any(!simple)) {
+    hard <- which(!simple)
+    pos[hard] <- start(resize(GRanges(shift_narrow(footprints[hard], shiftsAll[hard])), width = 1))
+  }
+  GRanges(seqnames = seqnames(footprints), ranges = IRanges(pos, width = 1L, names = names(footprints)),
+          strand = strand(footprints), mcols(footprints), seqinfo = seqinfo(footprints))
+}
+
 # Shift cigar and map back to corrected GRanges.
 shift_narrow <- function(footprints, shiftsAll) {
   is_pos <- strandBool(footprints)

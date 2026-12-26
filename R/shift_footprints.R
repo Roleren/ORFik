@@ -67,8 +67,7 @@ shiftFootprints <- function(footprints, shifts, sort = TRUE) {
   shiftsAll <- -selected_shifts[match(lengthsAll,
                           selected_lengths)] + 1
 
-  shifted <- shift_narrow(footprints, shiftsAll)
-  shifted <- resize(GRanges(shifted), width = 1)
+  shifted <- shift_psites(footprints, shiftsAll)
   shifted$size <- lengthsAll
 
   shifted <- sortSeqlevels(shifted)
