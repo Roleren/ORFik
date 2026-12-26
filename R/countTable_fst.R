@@ -352,7 +352,8 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
       rows <- as.integer(unlist(idx$gene_rows[genes[found]], use.names = FALSE))
     } else {
       # a few genes: one scan each is faster than splitting the whole index
-      hits <- lapply(genes, function(g) which(idx$tx$gene_id == g))
+      gid <- idx$tx$gene_id
+      hits <- lapply(genes, function(g) base::which(gid == g))  # base: BiocGenerics::which is an S4 generic
       found <- lengths(hits) > 0L
       rows <- as.integer(unlist(hits, use.names = FALSE))
     }
