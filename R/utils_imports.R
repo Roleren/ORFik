@@ -498,7 +498,7 @@ import.ofst <- function(file, strandMode = 0, seqinfo = NULL) {
 fimport <- function(path, chrStyle = NULL, param = NULL, strandMode = 0,
                     only_unique_mappers = FALSE, read_strand = "auto") {
   if (is(path, "data.table")) {
-    if (ncol(path) == 2 & colnames(path) == c("forward", "reverse")) {
+    if (ncol(path) == 2 && identical(colnames(path), c("forward", "reverse"))) {
       path <- c(path$forward, path$reverse)
     } else stop("When path is data.table,",
                 "it must have 2 columns (forward&reverse)")
