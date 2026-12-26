@@ -86,8 +86,9 @@ test_that("startSites / stopSites fast path gives the per strand subset output",
     res
   }
   for (sorted in c(FALSE, TRUE)) {
-    expect_identical(startSites(grl, is.sorted = sorted && FALSE), ref_sites(grl, TRUE))
-    expect_identical(stopSites(grl), ref_sites(grl, FALSE))
+    input <- if (sorted) sortPerGroup(grl) else grl
+    expect_identical(startSites(input, is.sorted = sorted), ref_sites(grl, TRUE))
+    expect_identical(stopSites(input, is.sorted = sorted), ref_sites(grl, FALSE))
   }
   expect_identical(names(startSites(grl, keep.names = TRUE)), names(grl))
   gr <- startSites(grl, asGR = TRUE, keep.names = TRUE)
@@ -96,4 +97,17 @@ test_that("startSites / stopSites fast path gives the per strand subset output",
   expect_null(ORFik:::terminalSitesFast(GRangesList(), logical(0)))
   expect_identical(ORFik:::terminalSitesFast(sortPerGroup(grl), strandBool(grl), TRUE),
                    ref_sites(grl, TRUE))
+})
+
+test_that("terminalRangePerGroup equals unlist(first/lastExonPerGroup)", {
+  grl <- sortPerGroup(fast_path_grl(seed = 9))
+  expect_identical(ORFik:::terminalRangePerGroup(grl, TRUE),
+                   unlist(firstExonPerGroup(grl), use.names = FALSE))
+  expect_identical(ORFik:::terminalRangePerGroup(grl, FALSE),
+                   unlist(lastExonPerGroup(grl), use.names = FALSE))
+  # per group extension vector
+  ext <- seq_along(grl)
+  pos <- strandBool(grl)
+  starts <- ifelse(pos, firstStartPerGroup(grl, FALSE) - ext, firstEndPerGroup(grl, FALSE) + ext)
+  expect_identical(extendLeaders(grl, ext), assign_rebuild(grl, starts, TRUE))
 })

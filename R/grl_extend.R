@@ -49,7 +49,7 @@ extendLeaders <- function(grl, extension = 1000L, cds = NULL,
                           is.circular = all(isCircular(grl) %in% TRUE)) {
   if (is(extension, "numeric") && length(extension) %in% c(1L, length(grl))) {
     posIndices <- strandBool(grl)
-    promo <- promoters(unlist(firstExonPerGroup(grl), use.names = FALSE),
+    promo <- promoters(terminalRangePerGroup(grl, first = TRUE),
                        upstream = extension)
     newStarts <- rep(NA, length(grl))
     newStarts[posIndices] <- as.integer(start(promo[posIndices]))
@@ -65,6 +65,31 @@ extendLeaders <- function(grl, extension = 1000L, cds = NULL,
   extendedLeaders <- assignFirstExonsStartSite(grl, newStarts, is.circular)
   if(is.null(cds)) return (extendedLeaders)
   return(addCdsOnLeaderEnds(extendedLeaders, cds))
+}
+
+#' First or last range per group as one GRanges
+#'
+#' Same as unlist(firstExonPerGroup(grl), use.names = FALSE) (or
+#' lastExonPerGroup), indexing the unlisted ranges directly when no group is
+#' empty (heads()/tails() on a GRangesList have a large fixed cost per call).
+#' @param grl a GRangesList
+#' @param first logical, TRUE: first range, FALSE: last range per group
+#' @return a GRanges
+#' @keywords internal
+#' @noRd
+terminalRangePerGroup <- function(grl, first = TRUE) {
+  if (is(grl, "CompressedGRangesList") && length(grl) > 0L) {
+    part <- grl@partitioning
+    if (all(width(part) > 0L)) {
+      ul <- grl@unlistData
+      names(ul) <- NULL
+      index <- if (first) end(part) - width(part) + 1L else end(part)
+      return(ul[index])
+    }
+  }
+  if (first) {
+    unlist(firstExonPerGroup(grl), use.names = FALSE)
+  } else unlist(lastExonPerGroup(grl), use.names = FALSE)
 }
 
 #' Extend the Trailers transcription stop sites
@@ -106,7 +131,7 @@ extendTrailers <- function(grl, extension = 1000L, is.circular =
                              all(isCircular(grl) %in% TRUE)) {
   if (is(extension, "numeric") && length(extension) %in% c(1L, length(grl))) {
     posIndices <- strandBool(grl)
-    promo <- flank(unlist(lastExonPerGroup(grl), use.names = FALSE),
+    promo <- flank(terminalRangePerGroup(grl, first = FALSE),
                    width = extension, start = FALSE)
     newEnds <- rep(NA, length(grl))
     newEnds[posIndices] <- as.integer(end(promo[posIndices]))

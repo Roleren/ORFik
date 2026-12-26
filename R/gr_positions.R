@@ -98,7 +98,7 @@ assignTerminalExonSite <- function(grl, new_sites, posIndices, is.circular,
   new_ends <- new_sites[!change_start]
   if (!is.circular && all(!is.na(seqlengths(grl)))) {
     # Not circular: do not extend past the end of the chromosome
-    seqlengths.per <- seqlengths(grl)[seqnamesPerGroup(grl[!change_start], FALSE)]
+    seqlengths.per <- seqlengths(grl)[seqnamesPerGroup(grl, FALSE)[!change_start]]
     new_ends <- pmin(new_ends, seqlengths.per)
   }
   ends[index[!change_start]] <- new_ends
