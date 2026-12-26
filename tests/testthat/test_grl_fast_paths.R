@@ -23,6 +23,23 @@ sort_rebuild <- function(grl) {
   grl[!pos] <- ORFik:::gSort(grl[!pos], decreasing = TRUE, byStarts = FALSE)
   grl
 }
+assign_rebuild <- function(grl, new_sites, first = TRUE) {
+  pos <- strandBool(grl)
+  dt <- ORFik:::grDT(grl)
+  group <- NULL
+  idx <- if (first) dt[, .I[1L], by = group]$V1 else dt[, .I[.N], by = group]$V1
+  change_start <- if (first) pos else !pos
+  sl <- seqlengths(grl)[seqnamesPerGroup(grl, FALSE)]
+  dt[idx[change_start], start := new_sites[change_start]]
+  if (all(isCircular(grl) %in% TRUE)) {
+    dt[idx[!change_start], end := new_sites[!change_start]]
+  } else dt[idx[!change_start], end := pmin(new_sites[!change_start], sl[!change_start])]
+  res <- GenomicRanges::makeGRangesListFromDataFrame(dt, split.field = "group",
+    names.field = "group_name", keep.extra.columns = TRUE, seqinfo = seqinfo(grl))
+  names(res) <- names(grl)
+  res
+}
+
 test_that("sortPerGroup fast path gives the rebuild path output", {
   grl <- fast_path_grl()
   expect_identical(sortPerGroup(grl), sort_rebuild(grl))
@@ -39,3 +56,20 @@ test_that("sortPerGroup fast path gives the rebuild path output", {
   expect_true(all(vapply(end(minus), function(e) !is.unsorted(rev(e)), logical(1))))
 })
 
+test_that("extendLeaders / extendTrailers fast path gives the rebuild path output", {
+  for (circular in c(FALSE, TRUE)) {
+    grl <- sortPerGroup(fast_path_grl(circular = circular))
+    pos <- strandBool(grl)
+    for (e in c(0L, 1L, 600L)) {
+      starts <- ifelse(pos, firstStartPerGroup(grl, FALSE) - e, firstEndPerGroup(grl, FALSE) + e)
+      stops <- ifelse(pos, lastExonEndPerGroup(grl, FALSE) + e, lastExonStartPerGroup(grl, FALSE) - e)
+      expect_identical(extendLeaders(grl, e), assign_rebuild(grl, starts, TRUE))
+      expect_identical(extendTrailers(grl, e), assign_rebuild(grl, stops, FALSE))
+    }
+  }
+  # Extension past the chromosome end is capped at the seqlength (not circular)
+  grl <- sortPerGroup(fast_path_grl())
+  ext <- suppressWarnings(extendTrailers(grl, 5e6))
+  expect_true(all(end(unlist(ext)) <= 2e6))
+  expect_false(is.null(ORFik:::assignTerminalExonSite(grl, startSites(grl), strandBool(grl), FALSE)))
+})
