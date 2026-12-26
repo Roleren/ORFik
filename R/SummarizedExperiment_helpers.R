@@ -456,7 +456,7 @@ countTable_regions <- function(df, out.dir = libFolder(df),
                                      saveName = path, lib.type = lib.type,
                                      library.names = library.names,
                                      forceRemake = forceRemake, force = FALSE,
-                                     libraries = libraries,
+                                     libraries = libraries, weight = weight,
                                      format = format)
     },
     path = path_prefix, df = df,

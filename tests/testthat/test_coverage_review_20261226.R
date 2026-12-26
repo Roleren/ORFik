@@ -81,3 +81,22 @@ test_that("makeSummarizedExperimentFromBam: a library without scores does not sw
   expect_equal(unname(m[, 1]), c(2, 1))
   expect_equal(unname(m[, 2]), c(5, 7))
 })
+
+test_that("countTable_regions passes weight on", {
+  x <- count_test_experiment()
+  df <- x$df
+  df@txdb <- ORFik.template.experiment()@txdb
+  txdb <- loadTxdb(df)
+  cds <- loadRegion(txdb, "cds")[1]
+  st <- start(unlist(cds))[1]; ch <- as.character(seqnames(unlist(cds)))[1]; sd <- as.character(strand(unlist(cds)))[1]
+  assign(x$libs[1], GRanges(ch, IRanges(st, width = 1), sd, score = 9L), envir = df@envir)
+  assign(x$libs[2], GRanges(ch, IRanges(st, width = 1), sd, score = 4L), envir = df@envir)
+  w <- suppressMessages(countTable_regions(df, out.dir = NULL, regions = "cds", libraries = NULL,
+                                           weight = NULL, library.names = x$libs,
+                                           BPPARAM = BiocParallel::SerialParam()))
+  s <- suppressMessages(countTable_regions(df, out.dir = NULL, regions = "cds", libraries = NULL,
+                                           library.names = x$libs, BPPARAM = BiocParallel::SerialParam()))
+  i <- which(names(loadRegion(txdb, "cds")) == names(cds))
+  expect_equal(unname(SummarizedExperiment::assay(s$cds)[i, ]), c(9, 4))
+  expect_equal(unname(SummarizedExperiment::assay(w$cds)[i, ]), c(1, 1))
+})
