@@ -100,3 +100,35 @@ test_that("countTable_regions passes weight on", {
   expect_equal(unname(SummarizedExperiment::assay(s$cds)[i, ]), c(9, 4))
   expect_equal(unname(SummarizedExperiment::assay(w$cds)[i, ]), c(1, 1))
 })
+
+test_that("coveragePerTiling point-read fast path: same RleList and table as the genome coverage path", {
+  set.seed(3)
+  grl <- GRangesList(a = GRanges("chr1", IRanges(c(5, 40, 90), c(20, 60, 99)), "+"),
+                     b = GRanges("chr1", IRanges(c(30, 70), c(50, 85)), "-"),
+                     c = GRanges("chr2", IRanges(10, 30), "+"),
+                     d = GRanges("chr2", IRanges(200, 230), "-"))
+  mcols(grl)$id <- 1:4
+  n <- 300
+  reads <- GRanges(sample(c("chr1", "chr2"), n, TRUE), IRanges(sample(1:120, n, TRUE), width = 1),
+                   sample(c("+", "-"), n, TRUE), score = sample(1:9, n, TRUE))
+  reads$dscore <- reads$score / 2
+  grl_s <- sortPerGroup(grl)
+  for (w in list("score", "dscore", 1L)) {
+    fast <- coveragePerTiling(grl_s, reads, is.sorted = TRUE, weight = w)
+    slow <- ORFik:::coverageByTranscriptW(reads, grl_s, weight = w)
+    expect_identical(fast, slow)
+    dt_fast <- coveragePerTiling(grl_s, reads, is.sorted = TRUE, weight = w, as.data.table = TRUE, withFrames = TRUE)
+    dt_slow <- ORFik:::coverage_to_dt(slow, keep.names = TRUE, withFrames = TRUE)
+    dt_ref <- data.table::data.table(count = unlist(lapply(slow, as.vector), use.names = FALSE))
+    dt_ref[, genes := rep(seq_along(slow), lengths(slow))]
+    dt_ref[, position := unlist(lapply(lengths(slow), seq_len))]
+    dt_ref[, frame := (position - 1) %% 3]
+    expect_identical(dt_fast, dt_slow)
+    expect_equal(as.data.frame(dt_fast), as.data.frame(dt_ref))
+    drop <- coveragePerTiling(grl_s, reads, is.sorted = TRUE, weight = w, as.data.table = TRUE,
+                              drop.zero.dt = TRUE, withFrames = TRUE, keep.names = FALSE)
+    expect_equal(drop$count, dt_ref[count > 0]$count)
+    expect_equal(drop$position, dt_ref[count > 0]$position)
+    expect_equal(drop$frame, dt_ref[count > 0]$frame)
+  }
+})

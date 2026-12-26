@@ -577,7 +577,7 @@ coveragePerTiling <- function(grl, reads, is.sorted = FALSE,
     score.defined <- is.numeric(weight) | (weight[1] %in% colnames(mcols(reads)))
     # Point reads (5' ends, P-sites) into a table: map them straight to window positions instead of building
     # genome coverage per call; same table, NULL when the fast path does not apply (speed_20261130).
-    coverage <- if (score.defined && as.data.table) coverage_points_per_tiling(grl, reads, weight)
+    coverage <- if (score.defined) coverage_points_per_tiling(grl, reads, weight)
     if (!is.null(coverage)) {
     } else if (score.defined) {
       seqinfo.is.correct <- identical(seqlengths(reads), seqlengths(grl)) & !anyNA(seqlengths(grl))
@@ -642,6 +642,7 @@ coverage_points_per_tiling <- function(grl, reads, weight) {
   flat <- coverage(IRanges(idx, width = 1L), width = as.integer(total), weight = wq)
   res <- relist(flat, PartitioningByWidth(as.integer(widthPerGroup(grl, FALSE))))
   names(res) <- names(grl)
+  mcols(res) <- mcols(grl)   # as coverageByTranscriptC
   res
 }
 
