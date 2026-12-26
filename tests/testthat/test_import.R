@@ -45,3 +45,22 @@ test_that("export.ofst / getGRanges: strand factors with other level order keep 
   expect_true(validObject(g))
   expect_identical(as.character(strand(g)), c("-", "+"))
 })
+
+test_that("getGAlignments / pairs: meta columns by name, any column order", {
+  d <- data.table::data.table(seqnames = "1", start = c(1L, 5L), score = c(3L, 7L),
+                              cigar = "3M", strand = c("+", "-"))
+  ga <- ORFik:::getGAlignments(d)
+  expect_identical(mcols(ga)$score, c(3L, 7L))
+  expect_identical(as.character(strand(ga)), c("+", "-"))
+  expect_identical(colnames(mcols(ga)), "score")
+  tf <- tempfile(fileext = ".ofst")
+  ref <- GenomicAlignments::GAlignments(c("1", "1"), c(1L, 5L), c("3M", "2M"), strand = c("+", "-"),
+                                        score = c(3L, 7L), size = c(30L, 31L))
+  export.ofst(ref, tf)
+  expect_identical(import.ofst(tf), ref)
+  p <- data.frame(seqnames = "1", score = 2L, start1 = 1L, start2 = 10L,
+                  cigar1 = "3M", cigar2 = "3M", strand = "+")
+  gp <- ORFik:::getGAlignmentsPairs(p)
+  expect_identical(mcols(gp)$score, 2L)
+  expect_identical(start(GenomicAlignments::first(gp)), 1L)
+})

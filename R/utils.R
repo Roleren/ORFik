@@ -131,15 +131,9 @@ getGAlignments <- function(df, seqinfo = NULL) {
 
   names <- df$NAMES
   if (!is.null(df$NAMES)) df$NAMES <- NULL
-  if (ncol(df) == 4){
-    mcols <- NULL
-  } else {
-    mcols <- df[,5:ncol(df)]
-    if (ncol(df) == 5) { # Hm... Is this safe ? What if a score is there ?
-      mcols <- data.frame(mcols)
-      names(mcols) <- names(df)[5]
-    }
-  }
+  # Meta columns by name (not position): any column order is allowed
+  extra <- setdiff(colnames(df), c("seqnames", "start", "cigar", "strand"))
+  mcols <- if (length(extra) == 0) NULL else df[, extra, with = FALSE]
   if (!is(df$strand, "factor") | !identical(levels(df$strand), c("+", "-", "*"))){
     df[, strand := factor(strand, levels = c("+", "-", "*"))]
   }
@@ -179,15 +173,10 @@ getGAlignmentsPairs <- function(df, strandMode = 0, seqinfo = NULL) {
     df$isProperPair <- NULL
   } else isProperPair <- rep(TRUE, nrow(df))
 
-  if (ncol(df) == 6){
-    mcols <- NULL
-  } else {
-    mcols <- df[,7:ncol(df)]
-    if (ncol(df) == 7) { # Hm... Is this safe ? What if a score is there ?
-      mcols <- data.frame(mcols)
-      names(mcols) <- names(df)[7]
-    }
-  }
+  extra <- setdiff(colnames(df), c("seqnames", "start1", "start2", "cigar1",
+                                   "cigar2", "strand"))
+  mcols <- if (length(extra) == 0) NULL else
+    as.data.frame(df)[, extra, drop = FALSE]
   mcols <- S4Vectors:::normarg_mcols(mcols, "GRanges", nrow(df))
   # reverse strand for last
   levels = c("+", "-", "*")
