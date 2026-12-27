@@ -114,6 +114,46 @@ terminalSitesFast <- function(grl, posIds, first = TRUE) {
   if (first) ifelse(posIds, st, en) else ifelse(posIds, en, st)
 }
 
+#' Start or stop codons built from the terminal exons
+#'
+#' Fast path of startCodons() / stopCodons(): starts from the list of first
+#' (last) exons, which has the shape of the result, trims those in place and
+#' only replaces the groups whose terminal exon is shorter than 3 nt, instead
+#' of replacing every group of the full list (mergeROWS on the whole
+#' annotation dominated the run time).
+#' @param grl a sorted GRangesList
+#' @param terminal firstExonPerGroup(grl) (first = TRUE) or lastExonPerGroup(grl)
+#' @param validWidths logical, widthPerGroup(terminal) >= 3
+#' @param first logical, TRUE: start codons, FALSE: stop codons
+#' @return a GRangesList, or NULL when a group is empty (general path)
+#' @keywords internal
+#' @noRd
+terminalCodonsFast <- function(grl, terminal, validWidths, first = TRUE) {
+  if (!is(grl, "CompressedGRangesList") || length(grl) == 0L) return(NULL)
+  if (any(lengths(grl, use.names = FALSE) == 0L)) return(NULL)
+  if (ncol(mcols(grl)) > 0L) return(NULL)
+  res <- terminal
+  ul <- terminal@unlistData
+  posIds <- strandBool(terminal)
+  starts <- start(ul)
+  ends <- end(ul)
+  fix_end <- if (first) posIds else !posIds # "+" start codon: keep start
+  ends[fix_end] <- starts[fix_end] + 2L
+  starts[!fix_end] <- ends[!fix_end] - 2L
+  ok <- validWidths
+  ul@ranges <- IRanges(ifelse(ok, starts, start(ul)), end = ifelse(ok, ends, end(ul)),
+                       names = names(ul@ranges))
+  res@unlistData <- ul
+  if (!all(validWidths)) { # Codons split over exons: as the general path
+    needToFix <- grl[!validWidths]
+    fixed <- if (first) {
+      reduceKeepAttr(downstreamN(needToFix, 3L))
+    } else reduceKeepAttr(tails(tile1(needToFix, matchNaming = FALSE), 3L))
+    res[!validWidths] <- fixed
+  }
+  return(res)
+}
+
 #' Get the Start codons(3 bases) from a GRangesList of orfs grouped by orfs
 #'
 #' In ATGTTTTGA, get the positions ATG.
@@ -140,6 +180,8 @@ startCodons <- function(grl, is.sorted = FALSE){
   firstExons <- firstExonPerGroup(grl)
   widths <- widthPerGroup(firstExons)
   validWidths <- widths >= 3L
+  fast <- terminalCodonsFast(grl, firstExons, validWidths, first = TRUE)
+  if (!is.null(fast)) return(fast)
   if (!all(validWidths)) { # fix short exons by tiling
     needToFix <- grl[!validWidths]
     fixedStarts <- reduceKeepAttr(downstreamN(needToFix, 3L))
@@ -184,6 +226,8 @@ stopCodons <- function(grl, is.sorted = FALSE) {
   lastExons <- lastExonPerGroup(grl)
   widths <- widthPerGroup(lastExons)
   validWidths <- widths >= 3L
+  fast <- terminalCodonsFast(grl, lastExons, validWidths, first = FALSE)
+  if (!is.null(fast)) return(fast)
   if (!all(validWidths)) { # fix short exons by tiling
     needToFix <- grl[!validWidths]
     tileBy1 <- tile1(needToFix, matchNaming = FALSE)

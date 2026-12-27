@@ -111,3 +111,38 @@ test_that("terminalRangePerGroup equals unlist(first/lastExonPerGroup)", {
   starts <- ifelse(pos, firstStartPerGroup(grl, FALSE) - ext, firstEndPerGroup(grl, FALSE) + ext)
   expect_identical(extendLeaders(grl, ext), assign_rebuild(grl, starts, TRUE))
 })
+
+test_that("startCodons / stopCodons fast path gives the replacement path output", {
+  ref_codons <- function(grl, first) {
+    term <- if (first) firstExonPerGroup(grl) else lastExonPerGroup(grl)
+    valid <- widthPerGroup(term) >= 3L
+    if (!all(valid)) {
+      fix <- grl[!valid]
+      grl[!valid] <- if (first) reduceKeepAttr(ORFik:::downstreamN(fix, 3L)) else
+        reduceKeepAttr(tails(ORFik:::tile1(fix, matchNaming = FALSE), 3L))
+    }
+    term <- term[valid]
+    pos <- strandBool(term)
+    if (first) {
+      end(term[pos]) <- start(term[pos]) + 2L
+      start(term[!pos]) <- end(term[!pos]) - 2L
+    } else {
+      start(term[pos]) <- end(term[pos]) - 2L
+      end(term[!pos]) <- start(term[!pos]) + 2L
+    }
+    grl[valid] <- term
+    grl
+  }
+  grl <- sortPerGroup(fast_path_grl(seed = 12))
+  expect_identical(startCodons(grl, TRUE), ref_codons(grl, TRUE))
+  expect_identical(stopCodons(grl, TRUE), ref_codons(grl, FALSE))
+  split_cds <- GRangesList(
+    a = GRanges("chr1", IRanges(c(11, 21), c(12, 40)), "+", exon_rank = 1:2),
+    b = GRanges("chr1", IRanges(c(161, 121), c(162, 140)), "-", exon_rank = 1:2),
+    c = GRanges("chr1", IRanges(c(51, 70), c(60, 70)), "+", exon_rank = 1:2))
+  seqlevels(split_cds) <- "chr1"
+  expect_identical(startCodons(split_cds, TRUE), ref_codons(split_cds, TRUE))
+  expect_identical(stopCodons(split_cds, TRUE), ref_codons(split_cds, FALSE))
+  expect_identical(as.integer(widthPerGroup(startCodons(split_cds, TRUE))), c(3L, 3L, 3L))
+  expect_identical(as.integer(widthPerGroup(stopCodons(split_cds, TRUE))), c(3L, 3L, 3L))
+})
