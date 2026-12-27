@@ -1,3 +1,33 @@
+ORFik 1.29.46
+=============
+
+    o countTable_fst(): three fixes after the second review of 1.29.45
+      - countTable_fst_append() refuses an append whose library key (Run,
+        or the column label when no side has a Run column) is not a
+        complete unique key over the table and the new libraries, naming
+        the offending rows. Before, a mix of libraries with and without a
+        Run fell back to column labels and let a library the table already
+        had through, duplicating it.
+      - a region directory is now a symlink to a generation under
+        <dir>/.ctfst_gen/<region>/, and a write or an append publishes a
+        new generation with ONE rename of that symlink: a reader finds
+        either the old or the new table, never a missing one, whatever
+        moment the writer dies in. The previous generation is kept
+        (keep_generations) for readers that are still reading it. A plain
+        region directory (written before this version, or a tree copied
+        with a tool that follows symlinks) is still read, and the one swap
+        that turns it into a generation leaves a marker that a reader
+        completes or rolls back. One writer works on a region at a time
+        (a lock directory whose owner pid is checked, so a killed writer
+        does not block the next one).
+      - the manifest records the md5 of every file and a fingerprint (md5
+        of its first and last blocks), and every file that is opened is
+        checked against it (integrity = "fingerprint" by default, "size"
+        or "full" on request): a file replaced by another of the same size
+        - a file of another table or another generation - is an error
+        instead of counts of the wrong library. countTable_fst_verify()
+        checks every file of a table, by default with the full md5.
+
 ORFik 1.29.45
 =============
 

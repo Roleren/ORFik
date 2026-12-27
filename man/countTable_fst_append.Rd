@@ -9,7 +9,8 @@ countTable_fst_append(
   region = "mrna",
   x,
   compress = NULL,
-  validate = TRUE
+  validate = TRUE,
+  keep_generations = 2L
 )
 }
 \arguments{
@@ -23,7 +24,11 @@ transcripts, any order)}
 \item{compress}{integer 0-100, fst compression (default 50)}
 
 \item{validate}{logical, default TRUE: read the appended libraries back from both layouts and
-compare them with the values given, before the new table is swapped in}
+compare them with the values given, before the new generation is published}
+
+\item{keep_generations}{integer, default 2: how many generations of the region to keep (the
+current one and, by default, the one before it, which readers that started before the swap are
+still reading). 1 removes the old generation as soon as the new one is published.}
 }
 \value{
 invisibly the updated manifest
@@ -35,12 +40,18 @@ study does not rewrite the table from the counts. Needs the fst fork
 that fork only, and the manifest records that.
 }
 \details{
-The append is atomic: the region directory is copied to a temporary directory, the new
-libraries are appended there, read back and compared with the input, and only then is the
-directory swapped in. An interrupted or failed append therefore leaves the old table in place,
-unchanged and readable (fst writes the header after the data, so appending in place can leave
-a torn file). Libraries that the table already has are refused: appending the same library
-twice would duplicate a column.
+The append is atomic: the region directory is copied to a new generation, the new libraries are
+appended there, read back and compared with the input, and the generation is then published
+with a single rename (see \code{\link{countTable_fst_write}}). An interrupted or failed append
+leaves the old generation in place, unchanged and readable (fst writes the header after the
+data, so appending in place can leave a torn file). One writer works on a region at a time
+(a lock directory whose owner is checked, so a killed writer does not block the next one).
+
+Libraries that the table already has are refused: appending the same library twice would
+duplicate a column. The identifier is the Run when either side has a Run column, else the
+column label, and it must be a complete unique key over the table and the new libraries
+together - an append where only some libraries have a Run is refused naming the rows, because
+no key would then cover every library.
 }
 \examples{
 if (all(c("append_rows_fst", "append_columns_fst") \%in\% getNamespaceExports("fst"))) {
@@ -58,6 +69,7 @@ Other countTable:
 \code{\link{countTable_fst_dir}()},
 \code{\link{countTable_fst_index}()},
 \code{\link{countTable_fst_regions}()},
+\code{\link{countTable_fst_verify}()},
 \code{\link{countTable_fst_write}()},
 \code{\link{countTable_regions}()}
 }

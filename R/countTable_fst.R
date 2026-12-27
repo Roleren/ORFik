@@ -1,9 +1,13 @@
 # Count tables as fst files: one gene (all libraries) in milliseconds, whole tables still fast.
 #
 # A count table (rows = transcripts, columns = libraries, as written by countTable_regions() or
-# the collection builder of massiveNGSpipe) is stored twice, per region, in a directory:
+# the collection builder of massiveNGSpipe) is stored twice, per region, in a directory. The
+# region directory is a symlink to the current generation under <dir>/.ctfst_gen/<region>/, and a
+# write or an append publishes a new generation with one rename of that symlink, so a reader
+# always finds a whole table (see the generations section below):
 #
-#   <dir>/<region>/manifest.rds      list(format, version, region, dims, storage, layouts, ...)
+#   <dir>/<region>/manifest.rds      list(format, version, region, dims, storage, layouts,
+#                                    files = per file size/md5/fingerprint, ...)
 #   <dir>/<region>/transcripts.fst   one row per transcript, in the table's row order:
 #                                    tx_name, gene_id, chunk, fst_name
 #   <dir>/<region>/libraries.fst     one row per library, in the table's column order:
@@ -94,18 +98,208 @@ countTable_fst_dir <- function(df) {
   list(m = x, cd = cd, storage = storage)
 }
 
-.ctfst_atomic_dir_swap <- function(tmp, final) {
-  old <- NULL
-  if (dir.exists(final)) {
-    old <- paste0(final, ".old-", format(Sys.time(), "%Y%m%d%H%M%OS3"), "-", Sys.getpid())
-    if (!file.rename(final, old)) stop("Cannot move away ", final)
+# --- generations: a reader finds either the old or the new table, never nothing -----------------
+#
+#   <dir>/<region>                     the entry readers resolve: a relative symlink to a
+#                                      generation, or a plain directory (a table written before
+#                                      this version, or a tree copied with a tool that follows
+#                                      symlinks: still read, and upgraded by the next write)
+#   <dir>/.ctfst_gen/<region>/<stamp>  the generations; .build-* is a generation being written
+#   <dir>/.<region>.swap.rds           marker of a swap over a plain directory
+#   <dir>/.<region>.lock/              writer lock (see .ctfst_lock)
+#
+# A write or an append builds a new generation in the generation store and publishes it with ONE
+# rename(2) of <dir>/<region>, the entry every reader resolves, so a process death at any point
+# leaves either the old or the new generation in place. The first publish over a plain directory
+# cannot be a single rename (rename(2) does not replace a directory), so it writes a marker first
+# and .ctfst_recover_swap() finishes or rolls it back when a reader opens the table.
+
+.CTFST_GEN <- ".ctfst_gen"
+
+.ctfst_stamp <- function()
+  paste0(format(Sys.time(), "%Y%m%d%H%M%OS3", tz = "UTC"), "-", Sys.getpid())
+
+# Test hook: options(ORFik.ctfst_hook = function(step) ...) is called at every step of a publish,
+# so a test can pause there and have the process killed. Nothing uses it in normal operation.
+.ctfst_hook <- function(step) {
+  f <- getOption("ORFik.ctfst_hook")
+  if (is.function(f)) f(step)
+  invisible(step)
+}
+
+.ctfst_gen_store <- function(out_dir, region) file.path(out_dir, .CTFST_GEN, region)
+
+.ctfst_swap_marker <- function(out_dir, region) file.path(out_dir, paste0(".", region, ".swap.rds"))
+
+# A directory to build the next generation in (inside the generation store, where no reader looks)
+.ctfst_build_dir <- function(out_dir, region) {
+  store <- .ctfst_gen_store(out_dir, region)
+  dir.create(store, recursive = TRUE, showWarnings = FALSE)
+  if (!dir.exists(store)) stop("Cannot create the generation store ", store)
+  build <- tempfile(".build-", tmpdir = store)
+  if (!dir.create(build)) stop("Cannot create ", build)
+  build
+}
+
+# Keep the current and the previous generation: a reader that resolved the previous one is still
+# reading it, and it is what a roll back needs. Older generations go, and so do build directories
+# older than a day (what a killed writer leaves behind).
+.ctfst_prune_gens <- function(out_dir, region, current = NULL, keep = 2L) {
+  store <- .ctfst_gen_store(out_dir, region)
+  if (!dir.exists(store)) return(invisible(FALSE))
+  all_dirs <- list.files(store, full.names = TRUE)
+  builds <- all_dirs[startsWith(basename(all_dirs), ".build-")]
+  gens <- setdiff(all_dirs, builds)
+  if (length(builds)) {
+    old <- builds[!is.na(file.mtime(builds)) & file.mtime(builds) < Sys.time() - 86400]
+    if (length(old)) unlink(old, recursive = TRUE)
   }
-  if (!file.rename(tmp, final)) {
-    if (!is.null(old)) file.rename(old, final)
-    stop("Cannot publish ", final)
+  # a generation link a killed writer never got to rename in (the fresh one is renamed at once)
+  links <- list.files(out_dir, pattern = paste0("^\\.", region, "\\.link-"), all.files = TRUE,
+                      full.names = TRUE)
+  links <- links[!is.na(file.mtime(links)) & file.mtime(links) < Sys.time() - 3600]
+  if (length(links)) unlink(links)
+  if (length(gens) > max(1L, keep)) {
+    keep_names <- unique(c(current, basename(gens)[order(file.mtime(gens), basename(gens),
+                                                         decreasing = TRUE)][seq_len(max(1L, keep))]))
+    unlink(gens[!basename(gens) %in% keep_names], recursive = TRUE)
   }
-  if (!is.null(old)) unlink(old, recursive = TRUE)
+  invisible(TRUE)
+}
+
+# Publish a finished generation as the region (see the layout above). Returns the region path.
+.ctfst_publish <- function(build, out_dir, region, keep = 2L) {
+  store <- .ctfst_gen_store(out_dir, region)
+  gen <- file.path(store, .ctfst_stamp())
+  .ctfst_hook("built")
+  if (!file.rename(build, gen)) stop("Cannot move the new generation to ", gen)
+  rel <- file.path(.CTFST_GEN, region, basename(gen))
+  final <- file.path(out_dir, region)
+  link <- file.path(out_dir, paste0(".", region, ".link-", basename(gen)))
+  unlink(link)
+  .ctfst_hook("generation")
+  have_link <- suppressWarnings(file.symlink(rel, link))
+  target <- Sys.readlink(final)   # "" = plain directory, NA = nothing there
+  if (have_link && (is.na(target) || nzchar(target))) {
+    # steady state: one rename replaces the symlink readers resolve
+    .ctfst_hook("link")
+    if (!file.rename(link, final)) { unlink(link); stop("Cannot publish ", final) }
+    .ctfst_hook("published")
+    unlink(.ctfst_swap_marker(out_dir, region))   # a marker of an earlier swap is done with
+  } else {
+    # a plain directory is there (or this file system has no symlinks): recoverable swap
+    legacy <- file.path(store, paste0("legacy-", basename(gen)))
+    marker <- .ctfst_swap_marker(out_dir, region)
+    tmp_marker <- paste0(marker, ".tmp-", Sys.getpid())
+    saveRDS(list(format = "ORFik countTable_fst swap", region = region, generation = rel,
+                 legacy = legacy, link = have_link, pid = Sys.getpid(),
+                 at = format(Sys.time(), "%Y-%m-%d %H:%M:%OS3 UTC", tz = "UTC")), tmp_marker)
+    if (!file.rename(tmp_marker, marker)) { unlink(c(tmp_marker, link)); stop("Cannot write ", marker) }
+    .ctfst_hook("marker")
+    if (file.exists(final) && !file.rename(final, legacy)) {
+      unlink(c(marker, link)); stop("Cannot move away ", final)
+    }
+    .ctfst_hook("moved")
+    ok <- if (have_link) file.rename(link, final) else file.rename(file.path(out_dir, rel), final)
+    if (!ok) {
+      if (dir.exists(legacy)) file.rename(legacy, final)
+      unlink(c(marker, link)); stop("Cannot publish ", final)
+    }
+    .ctfst_hook("published")
+    unlink(marker)
+  }
+  .ctfst_prune_gens(out_dir, region, current = basename(gen), keep = keep)
   invisible(final)
+}
+
+# Finish or roll back a swap over a plain directory that died between its two renames: the new
+# generation was read back and validated before the swap started, so a reader ends up with it, or,
+# if it is not whole, with the old directory back. Called when a region directory is missing.
+.ctfst_recover_swap <- function(out_dir, region) {
+  marker <- .ctfst_swap_marker(out_dir, region)
+  if (!file.exists(marker)) return(FALSE)
+  m <- tryCatch(readRDS(marker), error = function(e) NULL)
+  final <- file.path(out_dir, region)
+  if (is.null(m) || !identical(m$format, "ORFik countTable_fst swap") ||
+      !identical(as.character(m$region), region)) {
+    warning("Ignoring an unreadable fst count table swap marker ", marker, call. = FALSE)
+    return(FALSE)
+  }
+  if (file.exists(final)) { unlink(marker); return(FALSE) }   # the swap got there after all
+  gen <- file.path(out_dir, m$generation)
+  done <- FALSE
+  if (file.exists(file.path(gen, "manifest.rds"))) {
+    if (isTRUE(m$link)) {
+      link <- tempfile(paste0(".", region, ".link-"), tmpdir = out_dir)
+      if (suppressWarnings(file.symlink(m$generation, link))) {
+        done <- file.rename(link, final)
+        if (!done) unlink(link)
+      }
+    } else done <- file.rename(gen, final)
+    if (done) message("- fst count table ", final, ": completed an interrupted swap (generation ",
+                      basename(gen), ")")
+  }
+  if (!done && dir.exists(m$legacy)) {
+    done <- file.rename(m$legacy, final)
+    if (done) message("- fst count table ", final, ": rolled back an interrupted swap")
+  }
+  if (!done)
+    stop("The fst count table ", final, " is in the middle of an interrupted swap, and neither the",
+         " new generation (", gen, ") nor the directory it replaced (", m$legacy, ") can be put in",
+         " place. Restore one of them by hand, or rebuild with countTable_fst_write().")
+  unlink(marker)
+  TRUE
+}
+
+# Writer lock of one region: a directory (dir.create() is atomic) holding the owner's pid and host.
+# Crash-safe: a lock whose owner is gone (same host, no /proc/<pid>) or older than stale seconds
+# is taken over, so a killed writer never blocks appends forever. Readers take no lock.
+.ctfst_lock <- function(out_dir, region, op = "write", timeout = 600, stale = 3600) {
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  lock <- file.path(out_dir, paste0(".", region, ".lock"))
+  me <- list(pid = Sys.getpid(), host = Sys.info()[["nodename"]], op = op,
+             at = format(Sys.time(), "%Y-%m-%d %H:%M:%OS3 UTC", tz = "UTC"))
+  t0 <- Sys.time(); said <- FALSE
+  repeat {
+    if (dir.create(lock, showWarnings = FALSE)) {
+      saveRDS(me, file.path(lock, "owner.rds"))
+      return(structure(list(path = lock, owner = me), class = "ctfst_lock"))
+    }
+    info <- tryCatch(readRDS(file.path(lock, "owner.rds")), error = function(e) NULL)
+    age <- as.numeric(difftime(Sys.time(), file.mtime(lock), units = "secs"))
+    same_host <- !is.null(info) && identical(as.character(info$host), as.character(me$host))
+    gone <- same_host && dir.exists("/proc") && !dir.exists(file.path("/proc", info$pid))
+    # no owner file yet and more than a minute old: the writer died while taking the lock
+    if (gone || (is.null(info) && isTRUE(age > 60)) || isTRUE(age > stale)) {
+      dead <- paste0(lock, ".stale-", .ctfst_stamp())
+      if (file.rename(lock, dead)) {
+        unlink(dead, recursive = TRUE)
+        warning("Took over a stale fst count table lock ", lock, " (owner pid ",
+                if (is.null(info)) "unknown" else info$pid, ", ", round(age), " s old)", call. = FALSE)
+      }
+      next
+    }
+    if (as.numeric(difftime(Sys.time(), t0, units = "secs")) > timeout)
+      stop("Another process is writing the fst count table region ", file.path(out_dir, region),
+           " (lock ", lock, ", owner pid ", if (is.null(info)) "unknown" else info$pid,
+           " on ", if (is.null(info)) "?" else info$host, ", ", round(age), " s old); waited ",
+           timeout, " s")
+    if (!said) {
+      message("- waiting for the fst count table lock ", lock,
+              if (!is.null(info)) paste0(" (pid ", info$pid, ", ", info$op, ")"))
+      said <- TRUE
+    }
+    Sys.sleep(0.2)
+  }
+}
+
+.ctfst_unlock <- function(lock) {
+  if (is.null(lock) || !inherits(lock, "ctfst_lock")) return(invisible(FALSE))
+  info <- tryCatch(readRDS(file.path(lock$path, "owner.rds")), error = function(e) NULL)
+  # taken over by someone else: not ours to remove
+  if (!is.null(info) && !identical(info$pid, lock$owner$pid)) return(invisible(FALSE))
+  unlink(lock$path, recursive = TRUE)
+  invisible(TRUE)
 }
 
 .ctfst_chunks <- function(gene_ids, chunk_size) {
@@ -133,8 +327,18 @@ countTable_fst_dir <- function(df) {
 #' files of at most \code{chunk_size} transcripts, isoforms of a gene in one file) for reads of a
 #' few genes, and "library" (transcripts x libraries) for library subsets and whole tables.
 #' Counts, row names, column names and the atomic colData columns are kept exactly; read them
-#' back with \code{\link{countTable_fst}}. The region directory is written to a temporary
-#' directory and swapped in at the end, so readers never see a half-written table.
+#' back with \code{\link{countTable_fst}}.
+#'
+#' Each write (and each \code{\link{countTable_fst_append}}) builds a new generation under
+#' \code{<out_dir>/.ctfst_gen/<region>/} and publishes it with a single \code{rename()} of
+#' \code{<out_dir>/<region>}, the symlink every reader resolves, so a reader finds either the old
+#' or the new table and never a missing one, whenever the writer dies. The generation before the
+#' current one is kept (\code{keep_generations}) for readers that are still reading it, which
+#' costs its disk space until the next write. A region directory written before this version (or
+#' a tree copied with a tool that follows symlinks) is a plain directory: it is read as it is, and
+#' the next write turns it into a generation, with a marker that a reader completes or rolls back
+#' if that one swap is interrupted. One writer works on a region at a time (a lock directory whose
+#' owner pid is checked, so a killed writer does not block the next one).
 #'
 #' Whole-number double tables are stored as integer (half the size; values unchanged) and
 #' read back as double. Other doubles are stored as double. A missing count (\code{NA}) stays
@@ -163,6 +367,9 @@ countTable_fst_dir <- function(df) {
 #' @param validate logical, default TRUE: read every written file back and compare it with the
 #' values written, exactly (error on any difference)
 #' @param source character or NULL, path recorded in the manifest (size and mtime)
+#' @param keep_generations integer, default 2: how many generations of the region to keep (the
+#' current one and, by default, the one before it, which readers that started before the swap are
+#' still reading). 1 removes the old generation as soon as the new one is published.
 #' @param threads integer, fst and data.table threads during the write (default 4; restored
 #' afterwards; NULL keeps the current setting)
 #' @return invisibly the manifest (list)
@@ -176,7 +383,8 @@ countTable_fst_dir <- function(df) {
 #' countTable_fst(dir, "mrna", genes = "g1")
 countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = NULL,
                                  chunk_size = 2048L, compress = 50L, layouts = c("gene", "library"),
-                                 validate = TRUE, source = if (is.character(x)) x else NULL, threads = 4L) {
+                                 validate = TRUE, source = if (is.character(x)) x else NULL, threads = 4L,
+                                 keep_generations = 2L) {
   stopifnot(is.character(region), length(region) == 1L, nzchar(region), !grepl("[/\\\\]", region))
   layouts <- match.arg(layouts, c("gene", "library"), several.ok = TRUE)
   chunk_size <- as.integer(chunk_size); stopifnot(chunk_size >= 1L)
@@ -260,8 +468,10 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
 
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   final <- file.path(out_dir, region)
-  tmp <- tempfile(paste0(".", region, ".tmp-"), tmpdir = out_dir)
-  dir.create(tmp)
+  # one writer per region: a second write or append waits instead of racing this one
+  lock <- .ctfst_lock(out_dir, region, op = "write")
+  on.exit(.ctfst_unlock(lock), add = TRUE)
+  tmp <- .ctfst_build_dir(out_dir, region)
   on.exit(if (dir.exists(tmp)) unlink(tmp, recursive = TRUE), add = TRUE)
   fst::write_fst(tx, file.path(tmp, "transcripts.fst"), compress = compress)
   fst::write_fst(libs, file.path(tmp, "libraries.fst"), compress = compress)
@@ -303,37 +513,91 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
                    seconds_write = proc.time()[["elapsed"]] - t0)
   # validate: every file was read back right after writing and compared with what was written
   manifest$validated <- isTRUE(validate)
-  # file sizes: a truncated or half-written file (an interrupted append, a killed copy) is then
-  # an error on read instead of a damaged-file message or a wrong answer
-  manifest$files <- .ctfst_file_sizes(tmp)
+  # size, full md5 and head/tail fingerprint of every file: a truncated or half-written file (an
+  # interrupted append, a killed copy) and a file replaced by another of the same size (another
+  # table, another generation) are then errors on read instead of a wrong answer
+  manifest$fp_blocks <- .CTFST_FP
+  manifest$files <- .ctfst_file_digests(tmp)
+  manifest$keep_generations <- as.integer(keep_generations)
   saveRDS(manifest, file.path(tmp, "manifest.rds"))
-  .ctfst_atomic_dir_swap(tmp, final)
+  .ctfst_publish(tmp, out_dir, region, keep = keep_generations)
   invisible(manifest)
 }
 
 .ctfst_part <- function(k) sprintf("part%05d.fst", k)
 
-# Every file of a region directory (manifest excluded) with its size, for the integrity check
-.ctfst_file_sizes <- function(d) {
+# How much of a file the fingerprint covers: the fst header (format, column names) and the first
+# compressed blocks are at the start, the last column block at the end
+.CTFST_FP <- c(head = 262144, tail = 65536)
+
+# md5 of the start and the end of a file. A file that was replaced by another of the same size
+# (another table, another generation of this one) differs in its header or its first data block,
+# so this catches it for the price of reading a few hundred kB; a file that fits in the two
+# blocks is hashed whole. What it cannot see: a same-size change strictly between the blocks.
+.ctfst_fingerprint <- function(path, blocks = .CTFST_FP) {
+  size <- file.size(path)
+  if (is.na(size)) return(NA_character_)
+  con <- file(path, "rb")
+  on.exit(close(con), add = TRUE)
+  n_head <- min(size, blocks[["head"]])
+  b <- readBin(con, "raw", n = n_head)
+  if (size > n_head) {
+    from <- max(n_head, size - blocks[["tail"]])
+    seek(con, where = from, origin = "start", rw = "read")
+    b <- c(b, readBin(con, "raw", n = size - from))
+  }
+  digest::digest(b, algo = "md5", serialize = FALSE)
+}
+
+# Every file of a region directory (manifest excluded) with its size, full md5 and fingerprint
+.ctfst_file_digests <- function(d, full = TRUE) {
   files <- sort(setdiff(list.files(d, recursive = TRUE), "manifest.rds"))
-  data.frame(file = files, size = as.numeric(file.size(file.path(d, files))),
+  paths <- file.path(d, files)
+  data.frame(file = files, size = as.numeric(file.size(paths)),
+             md5 = if (full && length(files)) unname(tools::md5sum(paths)) else rep(NA_character_, length(files)),
+             fp = vapply(paths, .ctfst_fingerprint, character(1), USE.NAMES = FALSE),
              stringsAsFactors = FALSE)
 }
 
-# One file of a region directory, checked against the size the manifest recorded for it
-.ctfst_file <- function(d, sizes, rel) {
+# The files table of a manifest, with the columns older manifests do not have
+.ctfst_files_table <- function(man) {
+  files <- man[["files"]]
+  if (is.null(files) || !nrow(files)) return(NULL)
+  for (col in c("md5", "fp")) if (is.null(files[[col]])) files[[col]] <- NA_character_
+  files
+}
+
+# One file of a region directory, checked against the manifest before it is read: its size
+# always, and its content unless integrity = "size" ("fingerprint": md5 of the first and last
+# blocks, the default; "full": md5 of the whole file)
+.ctfst_file <- function(d, idx, rel, integrity = "fingerprint") {
   f <- file.path(d, rel)
-  if (!is.null(sizes) && !is.na(sizes[rel]) && !isTRUE(file.size(f) == sizes[[rel]]))
+  files <- idx$files
+  i <- if (is.null(files)) NA_integer_ else match(rel, files$file)
+  if (is.na(i)) return(f)
+  size <- file.size(f)
+  if (!isTRUE(size == files$size[i]))
     stop("The fst count table file ", f, " is incomplete or changed since it was written",
-         " (", file.size(f), " bytes, manifest says ", sizes[[rel]],
+         " (", size, " bytes, manifest says ", files$size[i],
          "): rebuild the table with countTable_fst_write()")
+  if (identical(integrity, "size")) return(f)
+  want <- if (identical(integrity, "full")) files$md5[i] else files$fp[i]
+  if (is.na(want)) return(f)   # written before these were recorded: size is all there is
+  got <- if (identical(integrity, "full")) unname(tools::md5sum(f)) else
+    .ctfst_fingerprint(f, idx$fp_blocks)
+  if (!identical(got, want))
+    stop("The fst count table file ", f, " holds other data than the file that was written",
+         " (same size ", size, ", ", integrity, " ", got, " instead of ", want, "): a file of",
+         " another table or another generation was put in its place. Rebuild the table with",
+         " countTable_fst_write(), or restore the file.")
   f
 }
 
 # A region directory must match its manifest: region, dimensions, files (an old file left by a
-# failed rebuild, a truncated file or a renamed directory is an error, never a wrong answer)
-.ctfst_check_dir <- function(d, man, tx, libs) {
-  if (!is.null(man[["region"]]) && !identical(as.character(man[["region"]]), basename(d)))
+# failed rebuild, a truncated file or a renamed directory is an error, never a wrong answer).
+# integrity: "size" (default here, one stat per file), "fingerprint" or "full" also hash them.
+.ctfst_check_dir <- function(d, region, man, tx, libs, integrity = "size") {
+  if (!is.null(man[["region"]]) && !identical(as.character(man[["region"]]), as.character(region)))
     stop("The fst count table in ", d, " was written for region '", man$region,
          "': directory and manifest disagree, rebuild it with countTable_fst_write()")
   if (!identical(as.integer(man$n_transcripts), nrow(tx)) ||
@@ -341,14 +605,18 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
     stop("The fst count table in ", d, " does not match its manifest (manifest ",
          man$n_transcripts, " x ", man$n_libraries, ", index ", nrow(tx), " x ", nrow(libs),
          "): rebuild it with countTable_fst_write()")
-  files <- man[["files"]]
-  if (!is.null(files) && nrow(files)) {
+  files <- .ctfst_files_table(man)
+  if (!is.null(files)) {
     have <- file.size(file.path(d, files$file))
     bad <- is.na(have) | have != files$size
     if (any(bad))
       stop("The fst count table in ", d, " is incomplete or changed since it was written (",
            paste(utils::head(files$file[bad], 3L), collapse = ", "),
            "): rebuild it with countTable_fst_write()")
+    if (!identical(integrity, "size")) {
+      idx <- list(files = files, fp_blocks = if (is.null(man[["fp_blocks"]])) .CTFST_FP else man[["fp_blocks"]])
+      for (rel in files$file) .ctfst_file(d, idx, rel, integrity)
+    }
     extra <- setdiff(sort(setdiff(list.files(d, recursive = TRUE), "manifest.rds")), files$file)
     if (length(extra))
       warning("The fst count table in ", d, " has files that its manifest does not list (",
@@ -419,40 +687,49 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
 .ctfst_region_dir <- function(path, region) {
   if (is(path, "experiment")) path <- countTable_fst_dir(path)
   stopifnot(is.character(path), length(path) == 1L)
-  d <- file.path(path, region)
-  if (!file.exists(file.path(d, "manifest.rds"))) {
-    # a QC folder given instead of the fst directory
-    alt <- file.path(path, "countTable_fst", region)
-    if (file.exists(file.path(alt, "manifest.rds"))) d <- alt else
-      stop("No fst count table for region '", region, "' in ", path, " (countTable_fst_write())")
+  # the second root: a QC folder given instead of the fst directory
+  for (root in c(path, file.path(path, "countTable_fst"))) {
+    d <- file.path(root, region)
+    if (file.exists(file.path(d, "manifest.rds"))) return(d)
+    # a swap over a plain directory that died between its two renames: finish it or roll it back,
+    # so the region is never missing for good (see .ctfst_publish)
+    if (.ctfst_recover_swap(root, region) && file.exists(file.path(d, "manifest.rds"))) return(d)
   }
-  d
+  stop("No fst count table for region '", region, "' in ", path, " (countTable_fst_write())")
 }
 
-# Index tables of a region directory, cached per manifest mtime + size
+# Index tables of a region directory, cached per generation + manifest mtime + size
 .ctfst_index <- function(d) {
-  mf <- file.path(d, "manifest.rds")
+  region <- basename(d)
+  root <- normalizePath(dirname(d), mustWork = FALSE)
+  # the generation this region entry resolves to now: every file of one read then comes from the
+  # same generation, so a swap during a read cannot mix two of them
+  data_dir <- normalizePath(d, mustWork = TRUE)
+  mf <- file.path(data_dir, "manifest.rds")
   info <- file.info(mf)
-  key <- paste(normalizePath(d), as.numeric(info$mtime), info$size)
+  key <- paste(root, region, data_dir, as.numeric(info$mtime), info$size, sep = "\x1f")
   hit <- .ctfst_cache[[key]]
   if (!is.null(hit)) return(hit)
   man <- readRDS(mf)
   if (!identical(man$format, "ORFik countTable_fst") || man$version > countTable_fst_version())
     stop("Unsupported fst count table format in ", d, " (version ", man$version, ")")
-  tx <- fst::read_fst(file.path(d, "transcripts.fst"), as.data.table = TRUE)
-  libs <- fst::read_fst(file.path(d, "libraries.fst"), as.data.table = TRUE)
-  .ctfst_check_dir(d, man, tx, libs)
   val <- new.env(parent = emptyenv())
-  val$manifest <- man; val$tx <- tx; val$libs <- libs
-  # expected size of every file, checked again when the file is opened (a file truncated or
-  # replaced during a session, by an interrupted append or a killed copy, must not be read as
-  # if it were whole; one extra stat per file read)
-  val$sizes <- if (!is.null(man[["files"]]) && nrow(man[["files"]]))
-    stats::setNames(as.numeric(man[["files"]]$size), man[["files"]]$file) else NULL
+  val$dir <- data_dir; val$region <- region; val$manifest <- man
+  # expected size, md5 and head/tail fingerprint of every file, checked again when the file is
+  # opened (a file truncated or replaced during a session, by an interrupted append, a killed copy
+  # or a same-size file of another table, must not be read as if it were the one that was written)
+  val$files <- .ctfst_files_table(man)
+  val$fp_blocks <- if (is.null(man[["fp_blocks"]])) .CTFST_FP else man[["fp_blocks"]]
+  # the two index files are small: their content is verified whole, once per generation
+  tx <- fst::read_fst(.ctfst_file(data_dir, val, "transcripts.fst"), as.data.table = TRUE)
+  libs <- fst::read_fst(.ctfst_file(data_dir, val, "libraries.fst"), as.data.table = TRUE)
+  .ctfst_check_dir(data_dir, region, man, tx, libs)
+  val$tx <- tx; val$libs <- libs
   val$tx_pos <- stats::setNames(seq_len(nrow(tx)), tx$tx_name)
   val$gene_rows <- NULL  # split by gene on the first query of many genes (~0.2 s for 100k rows)
-  # one entry per directory: drop older keys of the same directory
-  for (k in ls(.ctfst_cache)) if (startsWith(k, paste0(normalizePath(d), " "))) rm(list = k, envir = .ctfst_cache)
+  # one entry per region: drop older keys of the same region (older generations included)
+  prefix <- paste(root, region, "", sep = "\x1f")
+  for (k in ls(.ctfst_cache)) if (startsWith(k, prefix)) rm(list = k, envir = .ctfst_cache)
   assign(key, val, envir = .ctfst_cache)
   val
 }
@@ -546,20 +823,21 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
 }
 
 # transcripts x libraries matrix from the library layout
-.ctfst_read_library <- function(d, man, rows, lib_rows, libs, tx, sizes = NULL) {
+.ctfst_read_library <- function(idx, rows, lib_rows, integrity = "fingerprint") {
+  d <- idx$dir; man <- idx$manifest; libs <- idx$libs; tx <- idx$tx
   cols <- if (is.null(lib_rows)) libs$fst_name else libs$fst_name[lib_rows]
   # an empty selection of libraries is an empty result (no columns), not an error
   if (!length(cols)) return(matrix(vector(man$type, 0L),
                                    if (is.null(rows)) nrow(tx) else length(rows), 0L))
   if (!is.null(rows) && length(rows)) {
     from <- min(rows); to <- max(rows)
-    x <- fst::read_fst(.ctfst_file(d, sizes, "by_library.fst"), columns = cols, from = from, to = to)
+    x <- fst::read_fst(.ctfst_file(d, idx, "by_library.fst", integrity), columns = cols, from = from, to = to)
     m <- matrix(unlist(x, use.names = FALSE), nrow = to - from + 1L, ncol = length(cols))
     if (!identical(rows, seq.int(from, to))) m <- m[rows - from + 1L, , drop = FALSE]
   } else if (!is.null(rows)) {
     m <- matrix(vector(man$type, 0L), 0L, length(cols))
   } else {
-    x <- fst::read_fst(.ctfst_file(d, sizes, "by_library.fst"), columns = cols)
+    x <- fst::read_fst(.ctfst_file(d, idx, "by_library.fst", integrity), columns = cols)
     m <- matrix(unlist(x, use.names = FALSE), nrow = nrow(x), ncol = length(cols))
   }
   dimnames(m) <- NULL
@@ -567,7 +845,8 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
 }
 
 # transcripts x libraries matrix from the gene layout
-.ctfst_read_gene <- function(d, man, rows, lib_rows, libs, tx, sizes = NULL) {
+.ctfst_read_gene <- function(idx, rows, lib_rows, integrity = "fingerprint") {
+  d <- idx$dir; man <- idx$manifest; libs <- idx$libs; tx <- idx$tx
   n_lib <- if (is.null(lib_rows)) nrow(libs) else length(lib_rows)
   # empty selections (no transcripts, no libraries) are empty results, not errors
   if (!length(rows) || !n_lib) return(matrix(vector(man$type, 0L), length(rows), n_lib))
@@ -577,8 +856,8 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
   for (i in seq_along(by_chunk)) {
     p <- by_chunk[[i]]
     cols <- unique(tx$fst_name[rows[p]])
-    x <- fst::read_fst(.ctfst_file(d, sizes, file.path("by_gene", .ctfst_part(as.integer(names(by_chunk)[i])))),
-                       columns = cols)
+    x <- fst::read_fst(.ctfst_file(d, idx, file.path("by_gene", .ctfst_part(as.integer(names(by_chunk)[i]))),
+                                    integrity), columns = cols)
     if (!is.null(lib_rows)) x <- x[lib_rows, , drop = FALSE]
     parts[[i]] <- x[match(tx$fst_name[rows[p]], cols)]   # libraries x transcripts (data.frame columns)
     pos[[i]] <- p
@@ -605,7 +884,8 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
 #' is not part of the manifest total. An unknown transcript or gene warns and is left out (as
 #' before), while an unknown library identifier is an error, because a dropped library would
 #' silently shift the columns the caller asked for. The table is checked against its manifest on every read
-#' (region, dimensions, file sizes, and the mtime/size of the count table it was built from).
+#' (region, dimensions, file sizes, the content of every file that is opened, see
+#' \code{integrity}, and the mtime/size of the count table it was built from).
 #' @param path the fst count table directory (\code{countTable_fst_dir()}), a QC folder holding
 #' one, or an ORFik \code{\link{experiment}}
 #' @param region character(1), default "mrna"
@@ -622,6 +902,12 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
 #' @param gene_layout_max integer, default 2000
 #' @param allow_stale logical, default FALSE: a table whose source count table changed after it
 #' was written (a rebuild that failed left the old files in place) is an error; TRUE warns instead
+#' @param integrity how much of every file that is opened is checked against the manifest:
+#' "fingerprint" (default, md5 of the first and last blocks of the file: catches a file replaced
+#' by one of the same size, e.g. a file of another table or another generation), "size" (the file
+#' size only, cheapest) or "full" (md5 of the whole file). Set another default with
+#' \code{options(ORFik.ctfst_integrity = ...)}; \code{\link{countTable_fst_verify}} checks every
+#' file of a table at once.
 #' @param threads integer or NULL, fst threads during the read (restored afterwards). NULL
 #' (default): 4 for the gene layout (many small columns: few threads are faster), all fst
 #' threads for the library layout (large columns: decompression scales)
@@ -639,8 +925,10 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
 countTable_fst <- function(path, region = "mrna", genes = NULL, transcripts = NULL, libraries = NULL,
                            type = c("matrix", "data.table", "long", "summarized"),
                            layout = c("auto", "gene", "library"), gene_layout_max = 2000L,
-                           threads = NULL, allow_stale = FALSE) {
+                           threads = NULL, allow_stale = FALSE,
+                           integrity = getOption("ORFik.ctfst_integrity", "fingerprint")) {
   type <- match.arg(type); layout <- match.arg(layout)
+  integrity <- match.arg(integrity, c("fingerprint", "size", "full"))
   d <- .ctfst_region_dir(path, region)
   idx <- .ctfst_index(d)
   man <- idx$manifest
@@ -656,9 +944,8 @@ countTable_fst <- function(path, region = "mrna", genes = NULL, transcripts = NU
   old <- fst::threads_fst(); fst::threads_fst(min(as.integer(threads), old))
   on.exit(fst::threads_fst(old), add = TRUE)
   m <- if (layout == "gene") {
-    .ctfst_read_gene(d, man, if (is.null(rows)) seq_len(nrow(idx$tx)) else rows, lib_rows, idx$libs, idx$tx,
-                     idx$sizes)
-  } else .ctfst_read_library(d, man, rows, lib_rows, idx$libs, idx$tx, idx$sizes)
+    .ctfst_read_gene(idx, if (is.null(rows)) seq_len(nrow(idx$tx)) else rows, lib_rows, integrity)
+  } else .ctfst_read_library(idx, rows, lib_rows, integrity)
   # whole-number doubles are stored as integer: return the type of the source table (exact)
   if (identical(man$source_type, "double") && is.integer(m)) storage.mode(m) <- "double"
   r <- if (is.null(rows)) seq_len(nrow(idx$tx)) else rows
@@ -705,6 +992,53 @@ countTable_fst_index <- function(path, region = "mrna", what = c("transcripts", 
          manifest = idx$manifest)
 }
 
+# The key an append identifies libraries by: Run when either side has a Run column, else the
+# column label. It must be a complete unique key on BOTH sides, else the append is refused naming
+# the offending rows: when some libraries have a Run and others do not, no key is total, so a
+# library that the table already has can slip past the duplicate check (and a repeated Run makes
+# those libraries unreadable by Run afterwards).
+.ctfst_append_key <- function(libs, new) {
+  use_run <- "Run" %in% names(libs) || "Run" %in% names(new)
+  what <- if (use_run) "Run" else "column name"
+  pull <- function(t) {
+    v <- if (use_run) t[["Run"]] else t[["colname"]]
+    if (is.null(v)) rep(NA_character_, nrow(t)) else as.character(v)
+  }
+  key_old <- pull(libs); key_new <- pull(new)
+  faults <- function(k, side) {
+    msgs <- character()
+    miss <- base::which(is.na(k) | !nzchar(k))
+    if (length(miss))
+      msgs <- c(msgs, paste0(length(miss), " of the ", side, " have no ", what, " (row(s) ",
+                             paste(utils::head(miss, 10L), collapse = ", "),
+                             if (length(miss) > 10L) ", ...", ")"))
+    reps <- unique(k[duplicated(k) & !is.na(k) & nzchar(k)])
+    if (length(reps))
+      msgs <- c(msgs, vapply(utils::head(reps, 5L), function(v)
+        paste0(side, " repeat ", what, " '", v, "' (row(s) ",
+               paste(base::which(k == v), collapse = ", "), ")"), character(1)))
+    msgs
+  }
+  bad <- c(faults(key_old, "libraries of the table"), faults(key_new, "new libraries"))
+  if (length(bad))
+    stop("The ", what, " column is not a complete unique key over the table and the new libraries,",
+         " so an append cannot tell whether a library is already in the table: ",
+         paste(bad, collapse = "; "), ". Give every library a ", what,
+         " and rebuild the table with countTable_fst_write() if its own ", what,
+         " column is incomplete.")
+  clash <- base::which(key_new %in% key_old)
+  if (length(clash)) {
+    shown <- utils::head(clash, 5L)
+    stop("The fst count table already has ", length(clash), " of these libraries (",
+         paste(vapply(shown, function(i) paste0(what, " ", key_new[i], ": new row ", i,
+                      " = library ", match(key_new[i], key_old)), character(1)), collapse = ", "),
+         if (length(clash) > 5L) ", ..." else "",
+         "): appending them again would duplicate columns. Rebuild with countTable_fst_write()",
+         " to replace libraries.")
+  }
+  list(what = what, use_run = use_run, key_new = key_new, key_old = key_old)
+}
+
 #' Add libraries to an fst count table
 #'
 #' Appends columns to the library layout and rows to every file of the gene layout, so a new
@@ -712,18 +1046,24 @@ countTable_fst_index <- function(path, region = "mrna", what = c("transcripts", 
 #' (\code{fst::append_rows_fst}, \code{fst::append_columns_fst}); appended files are read by
 #' that fork only, and the manifest records that.
 #'
-#' The append is atomic: the region directory is copied to a temporary directory, the new
-#' libraries are appended there, read back and compared with the input, and only then is the
-#' directory swapped in. An interrupted or failed append therefore leaves the old table in place,
-#' unchanged and readable (fst writes the header after the data, so appending in place can leave
-#' a torn file). Libraries that the table already has are refused: appending the same library
-#' twice would duplicate a column.
+#' The append is atomic: the region directory is copied to a new generation, the new libraries are
+#' appended there, read back and compared with the input, and the generation is then published
+#' with a single rename (see \code{\link{countTable_fst_write}}). An interrupted or failed append
+#' leaves the old generation in place, unchanged and readable (fst writes the header after the
+#' data, so appending in place can leave a torn file). One writer works on a region at a time
+#' (a lock directory whose owner is checked, so a killed writer does not block the next one).
+#'
+#' Libraries that the table already has are refused: appending the same library twice would
+#' duplicate a column. The identifier is the Run when either side has a Run column, else the
+#' column label, and it must be a complete unique key over the table and the new libraries
+#' together - an append where only some libraries have a Run is refused naming the rows, because
+#' no key would then cover every library.
 #' @inheritParams countTable_fst_write
 #' @param path fst count table directory (as for \code{\link{countTable_fst}})
 #' @param x SummarizedExperiment / matrix / path of the new libraries (rows = the table's
 #' transcripts, any order)
 #' @param validate logical, default TRUE: read the appended libraries back from both layouts and
-#' compare them with the values given, before the new table is swapped in
+#' compare them with the values given, before the new generation is published
 #' @return invisibly the updated manifest
 #' @family countTable
 #' @export
@@ -735,14 +1075,21 @@ countTable_fst_index <- function(path, region = "mrna", what = c("transcripts", 
 #'   countTable_fst_append(dir, "mrna", matrix(7:9, 3, dimnames = list(paste0("tx", 1:3), "c")))
 #'   countTable_fst(dir, "mrna")
 #' }
-countTable_fst_append <- function(path, region = "mrna", x, compress = NULL, validate = TRUE) {
+countTable_fst_append <- function(path, region = "mrna", x, compress = NULL, validate = TRUE,
+                                  keep_generations = 2L) {
   if (!.ctfst_fork_available())
     stop("countTable_fst_append() needs the fst fork with append_rows_fst() and append_columns_fst()")
   d <- .ctfst_region_dir(path, region)
+  out_dir <- dirname(d); region <- basename(d)
+  # one writer per region: two appends at once would both build on the old table and the second
+  # publish would drop the first one's libraries
+  lock <- .ctfst_lock(out_dir, region, op = "append")
+  on.exit(.ctfst_unlock(lock), add = TRUE)
+  d <- .ctfst_region_dir(out_dir, region)   # another writer may have published while we waited
   idx <- .ctfst_index(d)
   man <- idx$manifest
-  .ctfst_check_dir(d, man, idx$tx, idx$libs)
-  .ctfst_check_source(d, man, allow_stale = FALSE)
+  .ctfst_check_dir(idx$dir, idx$region, man, idx$tx, idx$libs)
+  .ctfst_check_source(idx$dir, man, allow_stale = FALSE)
   if (is.null(compress)) compress <- man$compress
   input <- .ctfst_as_matrix(x)
   m <- input$m
@@ -757,28 +1104,12 @@ countTable_fst_append <- function(path, region = "mrna", x, compress = NULL, val
   } else storage.mode(m) <- "double"
   new <- data.table::data.table(colname = if (is.null(colnames(m))) rep(NA_character_, ncol(m)) else colnames(m))
   if (!is.null(input$cd) && ncol(input$cd)) new <- cbind(new, .ctfst_atomic_table(input$cd))
-  # the same library must never be appended twice (that would duplicate a column): compare Runs
-  # when both tables have them, else column labels
-  new_run <- if ("Run" %in% names(new)) as.character(new$Run) else NULL
-  old_run <- if ("Run" %in% names(idx$libs)) as.character(idx$libs$Run) else NULL
-  run_key <- !is.null(new_run) && !is.null(old_run) && !anyNA(new_run) && all(nzchar(new_run))
-  key_new <- if (run_key) new_run else as.character(new$colname)
-  key_old <- if (run_key) old_run else as.character(idx$libs$colname)
-  what <- if (run_key) "Run" else "column name"
-  if (anyNA(key_new) || !all(nzchar(key_new)))
-    stop("The new libraries need a Run column or column names to be identified")
-  clash <- intersect(key_new, key_old)
-  if (length(clash))
-    stop("The fst count table already has ", length(clash), " of these libraries (", what, " ",
-         paste(utils::head(clash, 5L), collapse = ", "),
-         "): appending them again would duplicate columns. Rebuild with countTable_fst_write()",
-         " to replace libraries.")
-  if (anyDuplicated(key_new))
-    stop("The new libraries repeat ", what, " ",
-         paste(utils::head(unique(key_new[duplicated(key_new)]), 5L), collapse = ", "))
-  # fst column names: Run, else the column label, else positional, never an existing name
+  # the same library must never be appended twice (that would duplicate a column), and the key
+  # must be complete on both sides or the check is not total
+  key <- .ctfst_append_key(idx$libs, new)
+  # fst column names: the key, else the column label, else positional, never an existing name
   cand <- NULL
-  for (try_name in list(new_run, as.character(new$colname))) {
+  for (try_name in list(key$key_new, as.character(new$colname))) {
     if (!is.null(try_name) && !anyNA(try_name) && all(nzchar(try_name)) &&
         !anyDuplicated(c(as.character(idx$libs$fst_name), try_name))) { cand <- try_name; break }
   }
@@ -791,13 +1122,12 @@ countTable_fst_append <- function(path, region = "mrna", x, compress = NULL, val
   libs <- data.table::rbindlist(list(idx$libs, new), use.names = TRUE, fill = TRUE)
   mm <- m; dimnames(mm) <- NULL
   new_rows <- nrow(idx$libs) + seq_len(ncol(m))
-  # a new generation in a temporary directory, swapped in at the end: an interrupted append
-  # leaves the old table untouched
-  tmp <- tempfile(paste0(".", region, ".tmp-"), tmpdir = dirname(d))
-  dir.create(tmp)
+  # a new generation, published with one rename at the end: an interrupted append leaves the old
+  # generation untouched and readable
+  tmp <- .ctfst_build_dir(out_dir, region)
   on.exit(if (dir.exists(tmp)) unlink(tmp, recursive = TRUE), add = TRUE)
-  if (!all(file.copy(list.files(d, full.names = TRUE), tmp, recursive = TRUE, copy.date = TRUE)))
-    stop("Cannot copy ", d, " for an atomic append")
+  if (!all(file.copy(list.files(idx$dir, full.names = TRUE), tmp, recursive = TRUE, copy.date = TRUE)))
+    stop("Cannot copy ", idx$dir, " for an atomic append")
   if ("library" %in% man$layouts) {
     d_new <- data.table::as.data.table(mm); data.table::setnames(d_new, new$fst_name)
     fst::append_columns_fst(d_new, file.path(tmp, "by_library.fst"), compress = compress)
@@ -837,8 +1167,67 @@ countTable_fst_append <- function(path, region = "mrna", x, compress = NULL, val
   man$requires_fst_fork <- TRUE
   man$validated <- isTRUE(validate) && isTRUE(man$validated)
   man$source <- NULL
-  man$files <- .ctfst_file_sizes(tmp)
+  man$fp_blocks <- .CTFST_FP
+  man$files <- .ctfst_file_digests(tmp)
+  man$keep_generations <- as.integer(keep_generations)
   saveRDS(man, file.path(tmp, "manifest.rds"))
-  .ctfst_atomic_dir_swap(tmp, d)
+  .ctfst_publish(tmp, out_dir, region, keep = keep_generations)
   invisible(man)
+}
+
+#' Verify an fst count table against its manifest
+#'
+#' Checks every file of a region directory against the size, md5 and fingerprint the manifest
+#' recorded when the table was written, plus the manifest itself (region, dimensions, extra files,
+#' and the size and mtime of the count table it was built from). \code{integrity = "full"} hashes
+#' every file whole, which is what to run before a table is published or copied;
+#' \code{\link{countTable_fst}} verifies the files it opens with the cheaper "fingerprint" (md5 of
+#' the first and last blocks of the file).
+#' @inheritParams countTable_fst
+#' @param integrity "full" (default, md5 of every whole file), "fingerprint" or "size"
+#' @param error logical, default TRUE: a file that does not match is an error; FALSE returns the
+#' table of results instead
+#' @return invisibly a data.table with one row per file (file, size, size_ok, content_ok)
+#' @family countTable
+#' @export
+#' @examples
+#' m <- matrix(1:6, nrow = 3, dimnames = list(paste0("tx", 1:3), c("a", "b")))
+#' dir <- file.path(tempdir(), "ct_fst_verify")
+#' countTable_fst_write(m, dir, "mrna")
+#' countTable_fst_verify(dir, "mrna")
+countTable_fst_verify <- function(path, region = "mrna",
+                                  integrity = c("full", "fingerprint", "size"),
+                                  allow_stale = TRUE, error = TRUE) {
+  integrity <- match.arg(integrity)
+  d <- .ctfst_region_dir(path, region)
+  idx <- .ctfst_index(d)
+  man <- idx$manifest
+  .ctfst_check_dir(idx$dir, idx$region, man, idx$tx, idx$libs)
+  .ctfst_check_source(idx$dir, man, allow_stale = allow_stale)
+  files <- idx$files
+  if (is.null(files) || (!identical(integrity, "size") &&
+                         all(is.na(files$md5)) && all(is.na(files$fp))))
+    stop("The fst count table in ", d, " was written before file digests were recorded:",
+         " rebuild it with countTable_fst_write() to verify its content")
+  res <- data.table::data.table(file = files$file, size = as.numeric(files$size),
+                                size_ok = NA, content_ok = NA)
+  for (i in seq_len(nrow(res))) {
+    f <- file.path(idx$dir, res$file[i])
+    res$size_ok[i] <- isTRUE(file.size(f) == res$size[i])
+    res$content_ok[i] <- if (!isTRUE(res$size_ok[i])) FALSE else
+      if (identical(integrity, "size")) NA else {
+        want <- if (identical(integrity, "full")) files$md5[i] else files$fp[i]
+        if (is.na(want)) NA else identical(
+          if (identical(integrity, "full")) unname(tools::md5sum(f)) else
+            .ctfst_fingerprint(f, idx$fp_blocks), want)
+      }
+  }
+  bad <- res[!(size_ok %in% TRUE) | (content_ok %in% FALSE)]
+  if (nrow(bad) && isTRUE(error))
+    stop(nrow(bad), " file(s) of the fst count table in ", d, " do not match its manifest (",
+         paste(utils::head(bad$file, 5L), collapse = ", "),
+         "): rebuild the table with countTable_fst_write(), or restore them")
+  message("- fst count table ", d, ": ", nrow(res), " file(s) verified (", integrity, "), ",
+          nrow(bad), " bad")
+  invisible(res[])
 }

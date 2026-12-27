@@ -108,6 +108,7 @@ Other countTable:
 \code{\link{countTable_fst_dir}()},
 \code{\link{countTable_fst_index}()},
 \code{\link{countTable_fst_regions}()},
+\code{\link{countTable_fst_verify}()},
 \code{\link{countTable_fst_write}()}
 }
 \concept{countTable}

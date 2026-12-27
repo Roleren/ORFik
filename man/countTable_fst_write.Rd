@@ -14,7 +14,8 @@ countTable_fst_write(
   layouts = c("gene", "library"),
   validate = TRUE,
   source = if (is.character(x)) x else NULL,
-  threads = 4L
+  threads = 4L,
+  keep_generations = 2L
 )
 }
 \arguments{
@@ -43,6 +44,10 @@ values written, exactly (error on any difference)}
 
 \item{threads}{integer, fst and data.table threads during the write (default 4; restored
 afterwards; NULL keeps the current setting)}
+
+\item{keep_generations}{integer, default 2: how many generations of the region to keep (the
+current one and, by default, the one before it, which readers that started before the swap are
+still reading). 1 removes the old generation as soon as the new one is published.}
 }
 \value{
 invisibly the manifest (list)
@@ -53,10 +58,20 @@ layouts under \code{file.path(out_dir, region)}: "gene" (libraries x transcripts
 files of at most \code{chunk_size} transcripts, isoforms of a gene in one file) for reads of a
 few genes, and "library" (transcripts x libraries) for library subsets and whole tables.
 Counts, row names, column names and the atomic colData columns are kept exactly; read them
-back with \code{\link{countTable_fst}}. The region directory is written to a temporary
-directory and swapped in at the end, so readers never see a half-written table.
+back with \code{\link{countTable_fst}}.
 }
 \details{
+Each write (and each \code{\link{countTable_fst_append}}) builds a new generation under
+\code{<out_dir>/.ctfst_gen/<region>/} and publishes it with a single \code{rename()} of
+\code{<out_dir>/<region>}, the symlink every reader resolves, so a reader finds either the old
+or the new table and never a missing one, whenever the writer dies. The generation before the
+current one is kept (\code{keep_generations}) for readers that are still reading it, which
+costs its disk space until the next write. A region directory written before this version (or
+a tree copied with a tool that follows symlinks) is a plain directory: it is read as it is, and
+the next write turns it into a generation, with a marker that a reader completes or rolls back
+if that one swap is interrupted. One writer works on a region at a time (a lock directory whose
+owner pid is checked, so a killed writer does not block the next one).
+
 Whole-number double tables are stored as integer (half the size; values unchanged) and
 read back as double. Other doubles are stored as double. A missing count (\code{NA}) stays
 \code{NA} on the round trip: it means "not counted", not 0, so it is left out of the
@@ -86,6 +101,7 @@ Other countTable:
 \code{\link{countTable_fst_dir}()},
 \code{\link{countTable_fst_index}()},
 \code{\link{countTable_fst_regions}()},
+\code{\link{countTable_fst_verify}()},
 \code{\link{countTable_regions}()}
 }
 \concept{countTable}

@@ -14,7 +14,8 @@ countTable_fst(
   layout = c("auto", "gene", "library"),
   gene_layout_max = 2000L,
   threads = NULL,
-  allow_stale = FALSE
+  allow_stale = FALSE,
+  integrity = getOption("ORFik.ctfst_integrity", "fingerprint")
 )
 }
 \arguments{
@@ -46,6 +47,13 @@ threads for the library layout (large columns: decompression scales)}
 
 \item{allow_stale}{logical, default FALSE: a table whose source count table changed after it
 was written (a rebuild that failed left the old files in place) is an error; TRUE warns instead}
+
+\item{integrity}{how much of every file that is opened is checked against the manifest:
+"fingerprint" (default, md5 of the first and last blocks of the file: catches a file replaced
+by one of the same size, e.g. a file of another table or another generation), "size" (the file
+size only, cheapest) or "full" (md5 of the whole file). Set another default with
+\code{options(ORFik.ctfst_integrity = ...)}; \code{\link{countTable_fst_verify}} checks every
+file of a table at once.}
 }
 \value{
 see type. Rows in query order (genes: their transcripts in table order), all rows when
@@ -67,7 +75,8 @@ columns and therefore no rows). A missing count is \code{NA} and stays \code{NA}
 is not part of the manifest total. An unknown transcript or gene warns and is left out (as
 before), while an unknown library identifier is an error, because a dropped library would
 silently shift the columns the caller asked for. The table is checked against its manifest on every read
-(region, dimensions, file sizes, and the mtime/size of the count table it was built from).
+(region, dimensions, file sizes, the content of every file that is opened, see
+\code{integrity}, and the mtime/size of the count table it was built from).
 }
 \examples{
 m <- matrix(c(0L, 5L, 3L, 1L, 0L, 2L), nrow = 3,
@@ -84,6 +93,7 @@ Other countTable:
 \code{\link{countTable_fst_dir}()},
 \code{\link{countTable_fst_index}()},
 \code{\link{countTable_fst_regions}()},
+\code{\link{countTable_fst_verify}()},
 \code{\link{countTable_fst_write}()},
 \code{\link{countTable_regions}()}
 }
