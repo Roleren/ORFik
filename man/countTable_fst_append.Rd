@@ -2,9 +2,15 @@
 % Please edit documentation in R/countTable_fst.R
 \name{countTable_fst_append}
 \alias{countTable_fst_append}
-\title{Add libraries to an fst count table in place}
+\title{Add libraries to an fst count table}
 \usage{
-countTable_fst_append(path, region = "mrna", x, compress = NULL)
+countTable_fst_append(
+  path,
+  region = "mrna",
+  x,
+  compress = NULL,
+  validate = TRUE
+)
 }
 \arguments{
 \item{path}{fst count table directory (as for \code{\link{countTable_fst}})}
@@ -15,17 +21,26 @@ countTable_fst_append(path, region = "mrna", x, compress = NULL)
 transcripts, any order)}
 
 \item{compress}{integer 0-100, fst compression (default 50)}
+
+\item{validate}{logical, default TRUE: read the appended libraries back from both layouts and
+compare them with the values given, before the new table is swapped in}
 }
 \value{
 invisibly the updated manifest
 }
 \description{
 Appends columns to the library layout and rows to every file of the gene layout, so a new
-study does not rewrite the table. Needs the fst fork (\code{fst::append_rows_fst},
-\code{fst::append_columns_fst}); appended files are read by that fork only. Rows of
-\code{x} must be the table's transcripts (matched by name). Not crash-atomic: keep the source
-tables, and rebuild with \code{\link{countTable_fst_write}} after a failure. Readers must be
-excluded by the caller during the append.
+study does not rewrite the table from the counts. Needs the fst fork
+(\code{fst::append_rows_fst}, \code{fst::append_columns_fst}); appended files are read by
+that fork only, and the manifest records that.
+}
+\details{
+The append is atomic: the region directory is copied to a temporary directory, the new
+libraries are appended there, read back and compared with the input, and only then is the
+directory swapped in. An interrupted or failed append therefore leaves the old table in place,
+unchanged and readable (fst writes the header after the data, so appending in place can leave
+a torn file). Libraries that the table already has are refused: appending the same library
+twice would duplicate a column.
 }
 \examples{
 if (all(c("append_rows_fst", "append_columns_fst") \%in\% getNamespaceExports("fst"))) {

@@ -13,7 +13,8 @@ countTable_fst(
   type = c("matrix", "data.table", "long", "summarized"),
   layout = c("auto", "gene", "library"),
   gene_layout_max = 2000L,
-  threads = NULL
+  threads = NULL,
+  allow_stale = FALSE
 )
 }
 \arguments{
@@ -42,6 +43,9 @@ else library layout; or "gene" / "library"}
 \item{threads}{integer or NULL, fst threads during the read (restored afterwards). NULL
 (default): 4 for the gene layout (many small columns: few threads are faster), all fst
 threads for the library layout (large columns: decompression scales)}
+
+\item{allow_stale}{logical, default FALSE: a table whose source count table changed after it
+was written (a rebuild that failed left the old files in place) is an error; TRUE warns instead}
 }
 \value{
 see type. Rows in query order (genes: their transcripts in table order), all rows when
@@ -51,6 +55,19 @@ no genes / transcripts are given.
 Reads a few genes / transcripts (all or some libraries) from the gene layout, and library
 subsets or whole tables from the library layout of \code{\link{countTable_fst_write}}.
 Values, row and column names equal the source count table exactly.
+}
+\details{
+Libraries given as text are resolved by Run first, then by fst column name, then by column
+label. An identifier that names more than one library (a repeated Run, a repeated label, or a
+string that is one library's Run and another library's label) is an error naming them: use
+positions for those. An empty selection is an empty result, never an error: no transcripts
+gives 0 rows, no libraries gives 0 columns (also for \code{character(0)}, \code{integer(0)}
+and an all-FALSE mask; \code{type = "data.table"} of a selection without libraries has no
+columns and therefore no rows). A missing count is \code{NA} and stays \code{NA}; it is not 0 and it
+is not part of the manifest total. An unknown transcript or gene warns and is left out (as
+before), while an unknown library identifier is an error, because a dropped library would
+silently shift the columns the caller asked for. The table is checked against its manifest on every read
+(region, dimensions, file sizes, and the mtime/size of the count table it was built from).
 }
 \examples{
 m <- matrix(c(0L, 5L, 3L, 1L, 0L, 2L), nrow = 3,

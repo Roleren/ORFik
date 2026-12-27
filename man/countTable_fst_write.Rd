@@ -58,7 +58,18 @@ directory and swapped in at the end, so readers never see a half-written table.
 }
 \details{
 Whole-number double tables are stored as integer (half the size; values unchanged) and
-read back as double. Other doubles are stored as double.
+read back as double. Other doubles are stored as double. A missing count (\code{NA}) stays
+\code{NA} on the round trip: it means "not counted", not 0, so it is left out of the
+manifest total and counted in \code{n_missing} instead.
+
+The fst column names of the libraries are the Runs when they are a complete unique key
+(column labels such as "RFP_r1" repeat in collections, and a label can even be another
+library's Run), else unique column labels, else positional names; \code{\link{countTable_fst}}
+resolves text identifiers by Run first and refuses ambiguous ones. A table whose Run column
+is not a unique key is written with a warning, and those libraries can only be read by
+position. The manifest records the size of every file and the size and mtime of the source
+count table, and \code{\link{countTable_fst}} checks them on every read, so a truncated file
+or an old table left by a failed rebuild is an error instead of a wrong answer.
 }
 \examples{
 m <- matrix(c(0L, 5L, 3L, 1L, 0L, 2L), nrow = 3,

@@ -7,7 +7,8 @@
 countTable_fst_index(
   path,
   region = "mrna",
-  what = c("transcripts", "libraries", "manifest")
+  what = c("transcripts", "libraries", "manifest"),
+  allow_stale = TRUE
 )
 }
 \arguments{
@@ -18,6 +19,9 @@ one, or an ORFik \code{\link{experiment}}}
 
 \item{what}{"transcripts" (tx_name, gene_id, chunk, fst_name), "libraries" (colname, fst_name,
 colData columns) or "manifest"}
+
+\item{allow_stale}{logical, default TRUE here (the index is what you inspect a stale table
+with): FALSE errors when the source count table changed after the fst table was written}
 }
 \value{
 data.table or list (manifest)

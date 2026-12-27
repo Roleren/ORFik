@@ -1,3 +1,30 @@
+ORFik 1.29.45
+=============
+
+    o countTable_fst(): fixes after an independent review of 1.29.44
+      - libraries given as text are resolved by Run first, then fst name,
+        then column label, and an identifier that names more than one
+        library (a repeated Run, a repeated label, or a string that is one
+        library's Run and another library's label) is an error naming them
+        instead of a silently wrong column. The fst column names of a
+        written table are the Runs when they are a unique key.
+      - an empty selection of libraries or transcripts is an empty result
+        (0 columns / 0 rows), as an empty gene selection already was,
+        instead of an error.
+      - countTable_fst_append() is atomic: it appends to a copy, reads the
+        appended libraries back and swaps the directory in at the end, so
+        an interrupted append leaves the old table readable; libraries the
+        table already has are refused instead of duplicated.
+      - the manifest records the size of every file and the size and mtime
+        of the source count table, and every read checks region,
+        dimensions, file sizes and source: a truncated file or an old
+        table left by a failed rebuild is an error (allow_stale = TRUE
+        warns instead), not a wrong answer.
+      - NA counts stay NA (a missing count, not 0): they are left out of
+        the manifest total and counted in n_missing.
+      - gene_ids that map a transcript to more than one gene is an error
+        (the first match was taken silently).
+
 ORFik 1.29.44
 =============
 
