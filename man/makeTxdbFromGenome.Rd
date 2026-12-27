@@ -15,7 +15,8 @@ makeTxdbFromGenome(
   minimum_5UTR_percentage = 30,
   return = is.null(txdb_file_out_path),
   txdb_file_out_path = paste0(gtf, ".db"),
-  symbols_file_out_path = file.path(dirname(gtf), "gene_symbol_tx_table.fst")
+  symbols_file_out_path = file.path(dirname(gtf), "gene_symbol_tx_table.fst"),
+  repair_annotation = TRUE
 )
 }
 \arguments{
@@ -65,6 +66,12 @@ Set to NULL to not write file to disc.}
 file.path(dirname(gtf), "gene_symbol_tx_table.fst").
 Must be defined as character if "gene_symbols" is TRUE. Ignored if
 "gene_symbols" is FALSE.}
+
+\item{repair_annotation}{logical, default TRUE. Only used if input is path to gff/gtf.
+Repair annotation rows that txdbmaker would silently drop whole transcripts for
+(CDS parented by the gene of a single mRNA, programmed frameshift CDS segments that overlap,
+abut or skip 1-2 nt, duplicated exon rows, trans-spliced genes); see the details section.
+Annotations without such rows give the same TxDb as before.}
 }
 \value{
 logical, default is.null(txdb_file_out_path),

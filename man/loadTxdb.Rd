@@ -4,7 +4,13 @@
 \alias{loadTxdb}
 \title{General loader for txdb}
 \usage{
-loadTxdb(txdb, chrStyle = NULL, organism = NA, chrominfo = NULL)
+loadTxdb(
+  txdb,
+  chrStyle = NULL,
+  organism = NA,
+  chrominfo = NULL,
+  repair_annotation = TRUE
+)
 }
 \arguments{
 \item{txdb}{a TxDb file, a path to one of:
@@ -26,12 +32,26 @@ Only used if input is path to gff.}
 
 \item{chrominfo}{Seqinfo object, default NULL.
 Only used if input is path to gff.}
+
+\item{repair_annotation}{logical, default TRUE. Only used if input is path to gff/gtf.
+Repair annotation rows that txdbmaker would silently drop whole transcripts for
+(CDS parented by the gene of a single mRNA, programmed frameshift CDS segments that overlap,
+abut or skip 1-2 nt, duplicated exon rows, trans-spliced genes); see the details section.
+Annotations without such rows give the same TxDb as before.}
 }
 \value{
 a TxDb object
 }
 \description{
 Useful to allow fast TxDb loader like .db
+}
+\details{
+For GTF/GFF input, the annotation is imported as txdbmaker::makeTxDbFromGFF does and
+ repaired before the TxDb is made: CDS rows hanging on a gene whose single transcript carries the
+ exons are moved to that transcript; overlapping or abutting CDS/exon segments of one transcript
+ (-1 programmed frameshift) are merged; an exon holding a 1-2 nt gap between two CDS segments
+ (+1 frameshift) is split at the gap; exact duplicate exon rows are dropped; transcripts with parts
+ on two strands or sequences (trans-splicing) become one transcript per part (name suffix _ts1, _ts2).
 }
 \examples{
 library(GenomicFeatures)

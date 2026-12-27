@@ -38,6 +38,7 @@
 #' Must be defined as character if "gene_symbols" is TRUE. Ignored if
 #' "gene_symbols" is FALSE.
 #' @inheritParams add_pseudo_5utrs_txdb_if_needed
+#' @inheritParams loadTxdb
 #' @return logical, default is.null(txdb_file_out_path),
 #' Txdb saved to disc named default paste0(gtf, ".db").
 #' Set 'return' argument to TRUE, to also get txdb back as an object.
@@ -60,9 +61,10 @@ makeTxdbFromGenome <- function(gtf, genome = NULL, organism,
                                minimum_5UTR_percentage = 30,
                                return = is.null(txdb_file_out_path),
                                txdb_file_out_path = paste0(gtf, ".db"),
-                               symbols_file_out_path = file.path(dirname(gtf), "gene_symbol_tx_table.fst")) {
+                               symbols_file_out_path = file.path(dirname(gtf), "gene_symbol_tx_table.fst"),
+                               repair_annotation = TRUE) {
 
-  txdb <- makeTxdbTemplate(gtf, genome, organism)
+  txdb <- makeTxdbTemplate(gtf, genome, organism, repair_annotation = repair_annotation)
   txdb <- add_pseudo_5utrs_txdb_if_needed(txdb, pseudo_5UTRS_if_needed,
                                           minimum_5UTR_percentage)
   if (!is.null(txdb_file_out_path)) {
@@ -183,7 +185,7 @@ makeBiotype <- function(gtf, biotype_file_out_path =  file.path(dirname(gtf), "b
   return(tx_full)
 }
 
-makeTxdbTemplate <- function(gtf, genome = NULL, organism) {
+makeTxdbTemplate <- function(gtf, genome = NULL, organism, repair_annotation = TRUE) {
 
   message("Making optimized txdb using ", toupper(tools::file_ext(gtf)))
   organismCapital <- paste0(toupper(substr(organism, 1, 1)),
@@ -201,7 +203,8 @@ makeTxdbTemplate <- function(gtf, genome = NULL, organism) {
       isCircular(fa.seqinfo)["Mito"] <- TRUE
     }
 
-    txdb <- loadTxdb(gtf, organism = organismCapital, chrominfo = fa.seqinfo)
+    txdb <- loadTxdb(gtf, organism = organismCapital, chrominfo = fa.seqinfo,
+                     repair_annotation = repair_annotation)
 
     supported_species <- try(seqlevelsStyle(txdb)[1], silent = TRUE)
     if (!is(supported_species, "try-error")) {
@@ -213,7 +216,7 @@ makeTxdbTemplate <- function(gtf, genome = NULL, organism) {
 
 
   } else {
-    txdb <- loadTxdb(gtf, organism = organismCapital)
+    txdb <- loadTxdb(gtf, organism = organismCapital, repair_annotation = repair_annotation)
   }
   return(txdb)
 }
@@ -417,12 +420,12 @@ makeTxDbFromGFF_compat <- function(...) {
 #' @return a TxDb with unique, non-missing transcript names
 #' @keywords internal
 #' @noRd
-txdb_unique_tx_names <- function(txdb, path, organism = NA, chrominfo = NULL) {
+txdb_unique_tx_names <- function(txdb, path, organism = NA, chrominfo = NULL, gr = NULL) {
   tx_names <- mcols(transcripts(txdb, columns = "tx_name"))$tx_name
   if (!anyNA(tx_names) && !anyDuplicated(tx_names)) return(txdb)
   message("- ", sum(is.na(tx_names)), " missing and ", sum(duplicated(tx_names[!is.na(tx_names)])),
           " duplicated transcript names in the GFF; using feature IDs for those transcripts")
-  gr <- rtracklayer::import(path)
+  if (is.null(gr)) gr <- rtracklayer::import(path)
   parents <- unique(unlist(gr$Parent[gr$type %in% c("exon", "CDS")], use.names = FALSE))
   is_tx <- !is.na(gr$ID) & gr$ID %in% parents
   # txdbmaker takes names from transcript_id when that attribute exists (RefSeq mRNAs), otherwise from Name
@@ -466,6 +469,17 @@ makeTxDb_compat <- function(...) {
 #'  Only used if input is path to gff.
 #' @param chrominfo Seqinfo object, default NULL.
 #'  Only used if input is path to gff.
+#' @param repair_annotation logical, default TRUE. Only used if input is path to gff/gtf.
+#'  Repair annotation rows that txdbmaker would silently drop whole transcripts for
+#'  (CDS parented by the gene of a single mRNA, programmed frameshift CDS segments that overlap,
+#'  abut or skip 1-2 nt, duplicated exon rows, trans-spliced genes); see the details section.
+#'  Annotations without such rows give the same TxDb as before.
+#' @details For GTF/GFF input, the annotation is imported as txdbmaker::makeTxDbFromGFF does and
+#'  repaired before the TxDb is made: CDS rows hanging on a gene whose single transcript carries the
+#'  exons are moved to that transcript; overlapping or abutting CDS/exon segments of one transcript
+#'  (-1 programmed frameshift) are merged; an exon holding a 1-2 nt gap between two CDS segments
+#'  (+1 frameshift) is split at the gap; exact duplicate exon rows are dropped; transcripts with parts
+#'  on two strands or sequences (trans-splicing) become one transcript per part (name suffix _ts1, _ts2).
 #' @return a TxDb object
 #' @importFrom AnnotationDbi loadDb
 #' @export
@@ -477,7 +491,7 @@ makeTxDb_compat <- function(...) {
 #' txdb <- loadTxdb(txdbFile)
 #'
 loadTxdb <- function(txdb, chrStyle = NULL, organism = NA,
-                     chrominfo = NULL) {
+                     chrominfo = NULL, repair_annotation = TRUE) {
   if (is(txdb, "experiment")) {
     txdb <- txdb@txdb
   }
@@ -486,8 +500,10 @@ loadTxdb <- function(txdb, chrStyle = NULL, organism = NA,
     f <- file_ext(txdb)
     if (f %in% c("gff", "gff2", "gff3", "gtf")) {
       path <- txdb
-      txdb <- makeTxDbFromGFF_compat(path, organism = organism, chrominfo = chrominfo)
-      if (f != "gtf") txdb <- txdb_unique_tx_names(txdb, path, organism, chrominfo)
+      made <- makeTxDbFromGFF_repaired(path, organism = organism, chrominfo = chrominfo,
+                                       repair = repair_annotation)
+      txdb <- made$txdb
+      if (f != "gtf") txdb <- txdb_unique_tx_names(txdb, path, organism, chrominfo, gr = made$gr)
     } else if(f %in% c("db", "sqlite")) {
       txdb <- loadDb(txdb)
     } else {
