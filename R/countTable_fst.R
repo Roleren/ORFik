@@ -298,10 +298,15 @@ countTable_fst_dir <- function(df) {
 # another table's marker) would otherwise publish foreign data as this table.
 .ctfst_marker_paths_ok <- function(out_dir, region, m) {
   store <- normalizePath(.ctfst_gen_store(out_dir, region), mustWork = FALSE)
-  gen <- as.character(m$generation); legacy <- as.character(m$legacy)
-  inside <- function(p) length(p) == 1L && !is.na(p) && nzchar(p) &&
-    identical(normalizePath(dirname(file.path(out_dir, p)), mustWork = FALSE), store)
-  inside(gen) && (is.null(m$legacy) || inside(sub(paste0("^", out_dir, "/"), "", legacy)))
+  # the marker holds the generation relative to out_dir and the replaced directory as the writer
+  # wrote it (relative when out_dir was relative): dirname() is normalised, so both forms work
+  inside <- function(p, from = NULL) {
+    p <- as.character(p)
+    length(p) == 1L && !is.na(p) && nzchar(p) &&
+      identical(normalizePath(dirname(if (is.null(from)) p else file.path(from, p)),
+                              mustWork = FALSE), store)
+  }
+  inside(m$generation, out_dir) && (is.null(m$legacy) || inside(m$legacy))
 }
 
 # What an unfinished swap left on disk, for a READER: the new generation when it is whole, else the

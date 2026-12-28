@@ -826,6 +826,19 @@ test_that("a region entry that leaves its own generation store is an error in ev
   unlink(file.path(dir, "mrna"))
   expect_true(file.symlink(file.path("..", basename(outside), "copy"), file.path(dir, "mrna")))
   expect_error(countTable_fst(dir, "mrna"), "not in its own generation store")
+  # a swap marker that names a generation outside the region's own store is ignored, never
+  # renamed into the region entry (that would publish another table's data as this one)
+  live <- tempfile("ctfst")
+  countTable_fst_write(x$m, live, "mrna", gene_ids = x$genes)
+  marker <- file.path(live, ".mrna.swap.rds")
+  saveRDS(list(format = "ORFik countTable_fst swap", region = "mrna",
+               generation = file.path("..", basename(outside), "copy"),
+               legacy = NULL, link = TRUE, pid = Sys.getpid()), marker)
+  unlink(file.path(live, "mrna"))
+  expect_error(countTable_fst(live, "mrna"), "interrupted swap")
+  expect_warning(expect_false(countTable_fst_recover(live, "mrna")), "outside")
+  expect_true(file.exists(marker))
+  expect_false(file.exists(file.path(live, "mrna")))
   # a plain region directory is the table itself (a table written before generations existed, or
   # a tree copied with a tool that follows symlinks) and is still read and verified
   plain <- ct_plain_copy(file.path(src, "mrna"))
