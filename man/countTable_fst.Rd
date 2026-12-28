@@ -48,21 +48,35 @@ threads for the library layout (large columns: decompression scales)}
 \item{allow_stale}{logical, default FALSE: a table whose source count table changed after it
 was written (a rebuild that failed left the old files in place) is an error; TRUE warns instead}
 
-\item{integrity}{how much of every file that is opened (the two index files included) is
-checked against the manifest:
+\item{integrity}{which md5 a read compares on top of the content check it always makes.
+Whatever the level, a read compares the size and the xxhash64 of the WHOLE of every file it
+opens with what the writer recorded (2.1 GB/s: 9 ms for a 19 MB human gene chunk), and the
+hash of manifest.rds, transcripts.fst and libraries.fst is also the key of the index cache, so
+a cached parse can only ever be served for the bytes it was parsed from. The levels add:
 \itemize{
-  \item "size": the file size only, cheapest
-  \item "partial" (default, also under its old name "fingerprint"): md5 of the first 256 KiB
-    and the last 64 KiB. A file smaller than that is hashed whole; of a larger file the middle
-    is NOT checked, so this catches a file replaced by another of the same size (another table,
-    another generation: they differ in the header or the first data block) but not a same-size
-    change in the middle of a large file. \code{\link{countTable_fst_verify}} reports exactly
-    what fraction a level hashed.
-  \item "full": md5 of every whole file the read opens, index files included
+  \item "size": no md5 (the name is historical - the content is hashed whole at this level
+    too); the cheapest read that is still content-checked
+  \item "partial" (default, also under its old name "fingerprint"): the md5 of the first
+    256 KiB and the last 64 KiB of every file opened
+  \item "full": md5 of every whole file the read opens, index files included. md5 is a
+    cryptographic hash, which xxhash64 is not (an accidental xxhash64 collision between two
+    fst files is about 1 in 2^64; a crafted one is possible, by someone who could rewrite the
+    manifest anyway).
 }
 Set another default with \code{options(ORFik.ctfst_integrity = ...)}.
 \code{\link{countTable_fst_verify}} checks every file of a table at once, which is what to run
-before a table is published or copied.}
+before a table is published or copied.
+
+What a read can see while a build of the same region runs: readers take no lock and never
+rename anything, and a publish is one \code{rename()} of the region entry, so a reader
+resolves either the whole old or the whole new generation and every file of one read comes
+from the directory it resolved at the start, each checked against the manifest of THAT
+directory. Two things a concurrent build can do to a read in progress: remove the generation
+it resolved (only when more than \code{keep_generations} writes land during one read), and
+leave the region entry missing for the moment of a first swap over a plain directory. Both
+end as an error naming the file or the swap - never as counts mixed from two generations, and
+never as another table's counts. \code{\link{countTable_fst_recover}} and the builder are
+the only things that rename, and they hold the region's writer lock.}
 }
 \value{
 see type. Rows in query order (genes: their transcripts in table order), all rows when

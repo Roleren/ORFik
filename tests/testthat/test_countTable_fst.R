@@ -207,12 +207,12 @@ test_that("a truncated file is an error on read, not a wrong answer", {
   p <- list.files(file.path(dir, "mrna", "by_gene"), full.names = TRUE)[1]
   con <- file(p, "r+b"); truncate(con, file.size(p) - 20); close(con)
   expect_error(countTable_fst(dir, "mrna", genes = "g1"), "incomplete or changed")
-  # the library layout was not touched, so what it returns is still the table's own data;
-  # the next time the index is read (a new session) the whole table is refused
-  expect_identical(countTable_fst(dir, "mrna", layout = "library"), x$m)
-  Sys.setFileTime(file.path(dir, "mrna", "manifest.rds"), Sys.time() + 1)
+  # every read of the region is refused while one of its files does not match the manifest, from
+  # a warm index as well as a cold one (a warm read makes the same checks as a cold read)
   expect_error(countTable_fst(dir, "mrna", layout = "library"), "incomplete or changed")
   expect_error(countTable_fst_index(dir, "mrna", "libraries"), "incomplete or changed")
+  ORFik:::.ctfst_cache_drop(dir, "mrna")
+  expect_error(countTable_fst(dir, "mrna", layout = "library"), "incomplete or changed")
 })
 
 test_that("a stale or mismatched fst count table is an error, not a wrong answer", {
@@ -433,8 +433,9 @@ test_that("a file replaced by another of the same size is an error, not counts o
   countTable_fst_write(x$m, dir, "cds", gene_ids = x$genes, compress = 0)
   countTable_fst_write(x$m[, 5:1], dir2, "cds", gene_ids = x$genes, compress = 0)
   man <- countTable_fst_index(dir, "cds", "manifest")
-  expect_true(all(c("file", "size", "md5", "fp") %in% names(man$files)))
+  expect_true(all(c("file", "size", "md5", "fp", "xx", "xxfp") %in% names(man$files)))
   expect_false(anyNA(man$files$md5)); expect_false(anyNA(man$files$fp))
+  expect_false(anyNA(man$files$xx)); expect_false(anyNA(man$files$xxfp))
   rel <- file.path("by_gene", "part00001.fst")
   src <- file.path(dir2, Sys.readlink(file.path(dir2, "cds")), rel)
   dst <- file.path(dir, Sys.readlink(file.path(dir, "cds")), rel)
@@ -442,9 +443,10 @@ test_that("a file replaced by another of the same size is an error, not counts o
   expect_true(file.copy(src, dst, overwrite = TRUE, copy.date = TRUE))
   expect_error(countTable_fst(dir, "cds", layout = "gene"), "holds other data")
   expect_error(countTable_fst(dir, "cds", layout = "gene", integrity = "full"), "holds other data")
-  # the size alone cannot see it: that is what the content check is for (the old behaviour)
-  expect_equal(unname(countTable_fst(dir, "cds", layout = "gene", integrity = "size")),
-               unname(x$m[, 5:1]))
+  # every level sees it now: the head/tail digest of every file that is opened is checked
+  # whatever the level, so integrity = "size" is an error here too (it used to return the
+  # counts of the other table)
+  expect_error(countTable_fst(dir, "cds", layout = "gene", integrity = "size"), "holds other data")
   expect_error(countTable_fst_verify(dir, "cds"), "do not match its manifest")
   res <- countTable_fst_verify(dir, "cds", error = FALSE)
   expect_false(res$content_ok[res$file == rel])
@@ -454,13 +456,16 @@ test_that("a file replaced by another of the same size is an error, not counts o
   expect_true(all(countTable_fst_verify(dir2, "cds")$content_ok))
   expect_true(all(countTable_fst_verify(dir2, "cds", integrity = "fingerprint")$content_ok))
   expect_identical(countTable_fst(dir2, "cds", integrity = "full"), x$m[, 5:1])
-  # tables written before the digests were recorded keep working on size alone
+  # a manifest that does not describe every file is refused, at every level: there is no
+  # "written before digests existed" table to read on sizes alone any more
   gen <- file.path(dir2, Sys.readlink(file.path(dir2, "cds")))
   mf <- readRDS(file.path(gen, "manifest.rds"))
   mf$files$md5 <- NULL; mf$files$fp <- NULL
   saveRDS(mf, file.path(gen, "manifest.rds"))
-  expect_identical(countTable_fst(dir2, "cds"), x$m[, 5:1])
-  expect_error(countTable_fst_verify(dir2, "cds"), "before file digests were recorded")
+  ORFik:::.ctfst_cache_drop(dir2, "cds")
+  expect_error(countTable_fst(dir2, "cds"), "records no md5")
+  expect_error(countTable_fst(dir2, "cds", integrity = "size"), "records no md5")
+  expect_error(countTable_fst_verify(dir2, "cds"), "records no md5")
 })
 
 test_that("the writer lock is one flock(2) on a file, with nothing stale to take over", {
@@ -543,14 +548,17 @@ test_that("a table that fails verification is refused by every write path", {
   countTable_fst_write(x$se, dir, "mrna", gene_ids = x$genes, compress = 0)
   expect_true(all(countTable_fst_verify(dir, "mrna")$content_ok))
   expect_identical(countTable_fst(dir, "mrna", integrity = "full"), x$m)
-  # a table without digests cannot be verified above "size" at all
+  # a manifest without digests is not read at all (it used to be read on sizes alone, and a
+  # swapped libraries.fst then returned another library's counts at integrity = "full")
   gen <- file.path(dir2, Sys.readlink(file.path(dir2, "mrna")))
   mf <- readRDS(file.path(gen, "manifest.rds")); mf$files$md5 <- NULL; mf$files$fp <- NULL
   saveRDS(mf, file.path(gen, "manifest.rds"))
-  expect_error(countTable_fst_verify(dir2, "mrna"), "before file digests were recorded")
-  expect_error(countTable_fst_verify(dir2, "mrna", integrity = "partial"),
-               "before file digests were recorded")
-  expect_identical(countTable_fst(dir2, "mrna"), x$m[, 5:1])
+  ORFik:::.ctfst_cache_drop(dir2, "mrna")
+  expect_error(countTable_fst_verify(dir2, "mrna"), "records no md5")
+  expect_error(countTable_fst_verify(dir2, "mrna", integrity = "partial"), "records no md5")
+  expect_error(countTable_fst(dir2, "mrna"), "records no md5")
+  expect_error(countTable_fst(dir2, "mrna", integrity = "size"), "records no md5")
+  expect_error(countTable_fst_index(dir2, "mrna", "libraries"), "records no md5")
 })
 
 test_that("integrity = 'full' covers the index files, and 'partial' says what it left out", {
@@ -575,12 +583,15 @@ test_that("integrity = 'full' covers the index files, and 'partial' says what it
   expect_identical(ORFik:::.ctfst_fingerprint(ga), ORFik:::.ctfst_fingerprint(swapped))
   expect_false(identical(unname(tools::md5sum(ga)), unname(tools::md5sum(swapped))))
   expect_true(file.copy(swapped, ga, overwrite = TRUE, copy.date = TRUE))
-  # with "size" the read silently returns the counts of library 15001 (the old behaviour)
-  expect_equal(unname(countTable_fst(a, "mrna", libraries = 15000L, integrity = "size")[1, 1]), 15001)
+  # "size" sees it too: the index files are hashed WHOLE on every open, at every level (this
+  # read used to return the counts of library 15001)
+  expect_error(countTable_fst(a, "mrna", libraries = 15000L, integrity = "size"), "holds other data")
   # "full" catches it, also when a weaker read already cached the index
   expect_error(countTable_fst(a, "mrna", libraries = 15000L, integrity = "full"), "holds other data")
   expect_error(countTable_fst(a, "mrna", libraries = 15000L, integrity = "full"), "holds other data")
-  expect_error(countTable_fst_verify(a, "mrna"), "do not match its manifest")
+  # the index files are hashed whole when the index is parsed, so a verification of a table
+  # whose libraries.fst was replaced stops there, naming that file
+  expect_error(countTable_fst_verify(a, "mrna"), "holds other data")
   # and the report says how much each level hashed
   vp <- countTable_fst_verify(b, "mrna", integrity = "partial", error = FALSE)
   vf <- countTable_fst_verify(b, "mrna", integrity = "full", error = FALSE)
@@ -747,7 +758,7 @@ test_that("a repaired file is read again, and a failed verification leaves no pa
   # The verification rejects it, and must not leave the parse of the swapped file in the index
   # cache: that parse used to answer every later read in the session, so after the file was
   # restored library SRR101 still returned library SRR105's counts and a verification said 0 bad.
-  expect_error(countTable_fst_verify(dir, "mrna"), "do not match its manifest")
+  expect_error(countTable_fst_verify(dir, "mrna"), "holds other data")
   expect_true(file.copy(backup, f, overwrite = TRUE))
   expect_true(all(countTable_fst_verify(dir, "mrna")$content_ok))
   expect_identical(countTable_fst_index(dir, "mrna", "libraries")$fst_name, x$se$Run)
@@ -756,12 +767,15 @@ test_that("a repaired file is read again, and a failed verification leaves no pa
                    x$m[, 1, drop = FALSE])
   expect_identical(countTable_fst(dir, "mrna", libraries = "SRR101", layout = "gene"),
                    x$m[, 1, drop = FALSE])
-  # the same through a read instead of a verification: "size" cannot see the swap (it is the
-  # level that hashes nothing), and the read after the repair must not answer from that parse
+  # the same through a read instead of a verification: no level answers from the swapped file,
+  # and the read after the repair is right again even when the restored file has the same size
+  # and mtime as the swapped one (the cache is keyed on the CONTENT of the index files)
   fst::write_fst(swapped, f, compress = 0)
-  expect_equal(unname(countTable_fst(dir, "mrna", libraries = 1L, integrity = "size")[, 1]),
-               unname(x$m[, 5]))
+  tm <- as.POSIXct(1700000000, origin = "1970-01-01")
+  Sys.setFileTime(f, tm)
+  expect_error(countTable_fst(dir, "mrna", libraries = 1L, integrity = "size"), "holds other data")
   expect_true(file.copy(backup, f, overwrite = TRUE))
+  Sys.setFileTime(f, tm)   # same size AND the very same mtime as the swapped file
   expect_identical(countTable_fst(dir, "mrna", libraries = 1L, integrity = "size"),
                    x$m[, 1, drop = FALSE])
   # and a cached index is never served for index files that changed: at "full" it is an error
@@ -846,4 +860,156 @@ test_that("a region entry that leaves its own generation store is an error in ev
   expect_identical(countTable_fst(plain, "mrna", integrity = "full"), x$m * 100L)
   expect_true(all(countTable_fst_verify(plain, "mrna")$content_ok))
   expect_identical(Sys.readlink(file.path(plain, "mrna")), "")
+})
+
+test_that("the index cache is keyed on the content of the index files, not on their metadata", {
+  x <- ct_toy()
+  dir <- tempfile("ctfst")
+  countTable_fst_write(x$se, dir, "mrna", gene_ids = x$genes, compress = 0)
+  f <- file.path(dir, "mrna", "libraries.fst")
+  backup <- tempfile(fileext = ".fst"); expect_true(file.copy(f, backup))
+  libs <- fst::read_fst(f, as.data.table = TRUE)
+  swapped <- data.table::copy(libs); swapped[, fst_name := rev(libs$fst_name)]
+  tm <- as.POSIXct(1700000000, origin = "1970-01-01")
+  fst::write_fst(swapped, f, compress = 0); Sys.setFileTime(f, tm)
+  expect_identical(file.size(f), file.size(backup))
+  expect_error(countTable_fst(dir, "mrna", integrity = "size"), "holds other data")
+  expect_error(countTable_fst(dir, "mrna", integrity = "full"), "holds other data")
+  # restored with the SAME size and the SAME mtime: a cache keyed on those could not tell the
+  # two apart and kept answering from the swapped parse (library SRR101 returned SRR105's
+  # counts, at integrity = "full", for the rest of the session)
+  expect_true(file.copy(backup, f, overwrite = TRUE)); Sys.setFileTime(f, tm)
+  expect_identical(countTable_fst(dir, "mrna", integrity = "full"), x$m)
+  expect_identical(countTable_fst(dir, "mrna", layout = "gene"), x$m)
+  expect_identical(countTable_fst_index(dir, "mrna", "libraries")$fst_name, x$se$Run)
+  # the same for transcripts.fst
+  ft <- file.path(dir, "mrna", "transcripts.fst")
+  bt <- tempfile(fileext = ".fst"); expect_true(file.copy(ft, bt))
+  tx <- fst::read_fst(ft, as.data.table = TRUE)
+  st <- data.table::copy(tx); st[, fst_name := rev(tx$fst_name)]
+  fst::write_fst(st, ft, compress = 0); Sys.setFileTime(ft, tm)
+  expect_identical(file.size(ft), file.size(bt))
+  expect_error(countTable_fst(dir, "mrna", genes = "g1", integrity = "size"), "holds other data")
+  expect_true(file.copy(bt, ft, overwrite = TRUE)); Sys.setFileTime(ft, tm)
+  expect_identical(countTable_fst(dir, "mrna", genes = "g1", layout = "gene"), x$m[c(2, 7), ])
+  # one cache entry for this region, however many parses it took
+  keys <- ls(ORFik:::.ctfst_cache)
+  expect_equal(sum(startsWith(keys, paste(normalizePath(dir), "mrna", "", sep = "\x1f"))), 1L)
+})
+
+test_that("the manifest names exactly the files that are there, in both directions", {
+  x <- ct_toy()
+  dir <- tempfile("ctfst")
+  countTable_fst_write(x$se, dir, "mrna", gene_ids = x$genes, compress = 0)
+  gen <- file.path(dir, Sys.readlink(file.path(dir, "mrna")))
+  mf <- file.path(gen, "manifest.rds"); man <- readRDS(mf)
+  # a row removed from the files table: the file it described was then read unchecked at every
+  # level (a swapped libraries.fst returned another library's counts) and
+  # countTable_fst_verify(integrity = "full") reported the other 3 files as "verified, 0 bad"
+  man2 <- man; man2$files <- man2$files[man2$files$file != "libraries.fst", , drop = FALSE]
+  saveRDS(man2, mf); ORFik:::.ctfst_cache_drop(dir, "mrna")
+  for (lvl in c("size", "partial", "full"))
+    expect_error(countTable_fst(dir, "mrna", integrity = lvl), "not the set of files")
+  expect_error(countTable_fst_verify(dir, "mrna"), "not the set of files")
+  expect_error(countTable_fst_index(dir, "mrna", "libraries"), "not the set of files")
+  # a file the manifest does not name is an error too, and from a warm index as well (it used to
+  # be a warning, which is what let the removed row pass as "verified")
+  saveRDS(man, mf); ORFik:::.ctfst_cache_drop(dir, "mrna")
+  expect_identical(countTable_fst(dir, "mrna"), x$m)
+  writeLines("not ours", file.path(gen, "stray.fst"))
+  expect_error(countTable_fst(dir, "mrna"), "not the set of files")
+  expect_error(countTable_fst_verify(dir, "mrna"), "not the set of files")
+  unlink(file.path(gen, "stray.fst"))
+  expect_identical(countTable_fst(dir, "mrna"), x$m)
+})
+
+test_that("a foreign generation in the store is refused whatever it is named", {
+  x <- ct_toy()
+  src <- tempfile("ctfst"); countTable_fst_write(x$m * 100L, src, "mrna", gene_ids = x$genes)
+  dir <- tempfile("ctfst"); countTable_fst_write(x$m, dir, "mrna", gene_ids = x$genes)
+  store <- file.path(dir, ".ctfst_gen", "mrna")
+  # "legacy-" used to be an exception, so a foreign generation under that name returned the other
+  # table's counts (101 instead of 1) and countTable_fst_verify() passed on it, 4 files, 0 bad
+  for (nm in c("wrong", "legacy-wrong", "legacy-20261228010101.000-1")) {
+    target <- file.path(store, nm)
+    expect_equal(system2("cp", c("-RL", shQuote(file.path(src, "mrna")), shQuote(target))), 0L)
+    unlink(file.path(dir, "mrna"))
+    expect_true(file.symlink(file.path(".ctfst_gen", "mrna", nm), file.path(dir, "mrna")))
+    ORFik:::.ctfst_cache_drop(dir, "mrna")
+    expect_error(countTable_fst(dir, "mrna"), "not the generation its manifest names")
+    expect_error(countTable_fst_verify(dir, "mrna"), "not the generation its manifest names")
+    unlink(target, recursive = TRUE)
+  }
+})
+
+test_that("a source replaced in place is stale, not fresh", {
+  x <- ct_toy()
+  qs <- tempfile(fileext = ".rds")
+  saveRDS(x$m, qs, compress = FALSE)
+  dir <- tempfile("ctfst")
+  man <- countTable_fst_write(qs, dir, "mrna", gene_ids = x$genes)
+  expect_identical(man$source$measured, "read by the writer")
+  expect_false(is.na(man$source$xxfp))
+  expect_identical(countTable_fst(dir, "mrna"), x$m)
+  # replaced in place, with the size and mtime put back: a check of size and mtime alone called
+  # the table fresh and served the counts of the table that is no longer there
+  info <- file.info(qs, extra_cols = FALSE)
+  saveRDS(x$m * 100L, qs, compress = FALSE)
+  expect_equal(file.size(qs), as.numeric(info$size))
+  Sys.setFileTime(qs, info$mtime)
+  ORFik:::.ctfst_cache_drop(dir, "mrna")
+  expect_error(countTable_fst(dir, "mrna"), "is stale")
+  expect_warning(expect_identical(countTable_fst(dir, "mrna", allow_stale = TRUE), x$m), "is stale")
+  # a table written from a table in memory says that its source record is only a record
+  dir2 <- tempfile("ctfst")
+  man2 <- countTable_fst_write(x$m, dir2, "mrna", gene_ids = x$genes, source = qs)
+  expect_identical(man2$source$measured, "recorded only")
+})
+
+test_that("a table of an older format version is rebuilt, not read on fewer checks", {
+  x <- ct_toy()
+  dir <- tempfile("ctfst")
+  countTable_fst_write(x$se, dir, "mrna", gene_ids = x$genes)
+  expect_equal(countTable_fst_version(), 2L)
+  gen <- file.path(dir, Sys.readlink(file.path(dir, "mrna")))
+  mf <- file.path(gen, "manifest.rds"); man <- readRDS(mf)
+  expect_equal(man$version, 2L)
+  man$version <- 1L; saveRDS(man, mf)
+  ORFik:::.ctfst_cache_drop(dir, "mrna")
+  expect_error(countTable_fst(dir, "mrna"), "format version 1")
+  expect_error(countTable_fst_index(dir, "mrna", "manifest"), "format version 1")
+  expect_error(countTable_fst_verify(dir, "mrna"), "format version 1")
+})
+
+
+test_that("a byte changed in the middle of a file is an error at every level", {
+  # fst does not notice such a change: 25 of 25 single-byte flips in the middle of an fst file
+  # (compress 50 and 0) were read back without an error and gave different values, and a
+  # head/tail digest cannot see them either (logs/round5_fstbits.log of the review)
+  n_tx <- 600L; n_lib <- 600L   # 1.4 MB uncompressed: the middle lies outside the head/tail blocks
+  m <- matrix(seq_len(n_tx * n_lib), n_tx, n_lib,
+              dimnames = list(sprintf("tx%04d", seq_len(n_tx)), sprintf("R%04d", seq_len(n_lib))))
+  dir <- tempfile("ctfst")
+  countTable_fst_write(m, dir, "mrna", gene_ids = rownames(m), compress = 0)
+  gen <- normalizePath(file.path(dir, Sys.readlink(file.path(dir, "mrna"))))
+  bl <- file.path(gen, "by_library.fst")
+  expect_gt(file.size(bl), sum(ORFik:::.CTFST_FP))
+  backup <- tempfile(fileext = ".fst"); expect_true(file.copy(bl, backup))
+  b <- readBin(bl, "raw", n = file.size(bl)); at <- as.integer(file.size(bl) / 2)
+  b[at] <- as.raw(bitwXor(as.integer(b[at]), 1L)); writeBin(b, bl)
+  expect_identical(file.size(bl), file.size(backup))
+  # the first and last blocks are untouched: a head/tail digest says the file is fine
+  expect_identical(ORFik:::.ctfst_xx_fp(bl), ORFik:::.ctfst_xx_fp(backup))
+  ORFik:::.ctfst_cache_drop(dir, "mrna")
+  for (lvl in c("size", "partial", "full"))
+    expect_error(countTable_fst(dir, "mrna", layout = "library", integrity = lvl),
+                 "holds other data")
+  v <- countTable_fst_verify(dir, "mrna", integrity = "size", error = FALSE)
+  expect_false(v$xx_ok[v$file == "by_library.fst"])
+  expect_true(all(v$xx_ok[v$file != "by_library.fst"]))
+  expect_error(countTable_fst_verify(dir, "mrna", integrity = "size"), "do not match its manifest")
+  expect_true(file.copy(backup, bl, overwrite = TRUE))
+  ORFik:::.ctfst_cache_drop(dir, "mrna")
+  expect_equal(unname(countTable_fst(dir, "mrna", layout = "library")), unname(m))
+  expect_true(all(countTable_fst_verify(dir, "mrna")$xx_ok))
 })

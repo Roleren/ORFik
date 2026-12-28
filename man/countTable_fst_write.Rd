@@ -31,7 +31,13 @@ matrix (rows = transcripts) or a path to a .qs / .rds file holding one}
 / data.frame(tx_name, gene_id) to match by row name. Rows sharing a gene id are stored
 together and can be read by gene. NULL: every transcript is its own gene.}
 
-\item{chunk_size}{integer, maximum transcripts per file of the gene layout (default 2048)}
+\item{chunk_size}{integer, maximum transcripts per file of the gene layout (default 2048).
+It also sets what a gene read has to hash: every read checks the whole of every file it opens
+(see \code{integrity} of \code{\link{countTable_fst}}), so a smaller chunk is a cheaper read.
+Measured on the human cds collection (111k transcripts, 6827 libraries): 2048 gives 58 files,
+a 19 MB chunk and one gene in 17.9 ms warm; 512 gives 223 files, a 4.5 MB chunk and one gene
+in 11.6 ms, with the same counts and a slightly smaller table (970 vs 1017 MB) for 11 s more
+write time (logs of the 2026-12-28 review).}
 
 \item{compress}{integer 0-100, fst compression (default 50)}
 

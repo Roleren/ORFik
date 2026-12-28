@@ -7,7 +7,9 @@
 # always finds a whole table (see the generations section below):
 #
 #   <dir>/<region>/manifest.rds      list(format, version, region, dims, storage, layouts,
-#                                    files = per file size/md5/fingerprint, ...)
+#                                    files = per file size + four digests, ...). The manifest is
+#                                    the complete list of what the region is: a read refuses a
+#                                    directory that holds one file more or less than it names.
 #   <dir>/<region>/transcripts.fst   one row per transcript, in the table's row order:
 #                                    tx_name, gene_id, chunk, fst_name
 #   <dir>/<region>/libraries.fst     one row per library, in the table's column order:
@@ -22,8 +24,17 @@
 # Only fst::write_fst() / fst::read_fst() with a single row range are used, so upstream fst reads
 # the files. A table is always written whole (countTable_fst_write) and published with one
 # rename: countTable_fst_append() is disabled, see its documentation for why.
+#
+# What a read trusts, and what it does not: nothing about a file is taken from its metadata. Every
+# file a read opens is hashed WHOLE (xxhash64, 2.1 GB/s) and compared with what the writer
+# recorded, at every integrity level (the levels only add md5s, see .CTFST_LEVELS); the hash of the
+# three files the mapping comes from (manifest.rds, transcripts.fst, libraries.fst) is also the key
+# of the in-memory index cache - not a size, an mtime or a path - so a cached parse can only ever
+# be served for the bytes it was parsed from. Four reviews of the metadata-keyed version each found
+# another way for a read to answer from a file that had been replaced by one of the same size and
+# mtime; a content key has no such way.
 
-countTable_fst_version <- function() 1L
+countTable_fst_version <- function() 2L
 
 .ctfst_cache <- new.env(parent = emptyenv())
 
@@ -487,7 +498,13 @@ countTable_fst_dir <- function(df) {
 #' @param gene_ids character or NULL: gene id of every row of x (in row order), or a named vector
 #' / data.frame(tx_name, gene_id) to match by row name. Rows sharing a gene id are stored
 #' together and can be read by gene. NULL: every transcript is its own gene.
-#' @param chunk_size integer, maximum transcripts per file of the gene layout (default 2048)
+#' @param chunk_size integer, maximum transcripts per file of the gene layout (default 2048).
+#' It also sets what a gene read has to hash: every read checks the whole of every file it opens
+#' (see \code{integrity} of \code{\link{countTable_fst}}), so a smaller chunk is a cheaper read.
+#' Measured on the human cds collection (111k transcripts, 6827 libraries): 2048 gives 58 files,
+#' a 19 MB chunk and one gene in 17.9 ms warm; 512 gives 223 files, a 4.5 MB chunk and one gene
+#' in 11.6 ms, with the same counts and a slightly smaller table (970 vs 1017 MB) for 11 s more
+#' write time (logs of the 2026-12-28 review).
 #' @param compress integer 0-100, fst compression (default 50)
 #' @param layouts which layouts to write, default both: c("gene", "library")
 #' @param validate logical, default TRUE: read every written file back and compare it with the
@@ -525,7 +542,15 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
     fst::threads_fst(min(as.integer(threads), old_fst)); data.table::setDTthreads(min(as.integer(threads), old_dt))
     on.exit({ fst::threads_fst(old_fst); data.table::setDTthreads(old_dt) }, add = TRUE)
   }
+  # the source as it is BEFORE it is read: a source replaced while the writer reads it (or
+  # between the read and the stat) is an error, instead of a manifest that records the
+  # replacement's metadata while the table holds the counts of what was there before
+  src_before <- .ctfst_source_info(source)
   input <- .ctfst_as_matrix(x)
+  if (!identical(src_before, .ctfst_source_info(source)))
+    stop("The count table ", source[1L], " changed while it was being read, so what was read is",
+         " not what that file holds now: nothing was written. Rebuild when the source is final",
+         " (countTable_fst_write()).")
   m <- input$m
   source_type <- typeof(m)
   if (input$storage == "integer (from double)") storage.mode(m) <- "integer"
@@ -634,10 +659,15 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
         stop("Read-back of the gene layout differs from the table (", basename(part), ")")
     }
   }
-  src <- if (!is.null(source) && file.exists(source)) {
-    info <- file.info(source)
-    list(path = normalizePath(source), size = as.numeric(info$size), mtime = as.numeric(info$mtime))
-  }
+  # measured = what the manifest's source record is worth: "read by the writer" when this call
+  # read the counts from that file itself (the size, mtime and head/tail digest are then the file
+  # the counts came from, checked before and after the read), "recorded only" when the caller
+  # passed a table in memory and named a file alongside it - ORFik cannot know the table came
+  # from those bytes, and countTable_fst() can then only answer "that file changed since".
+  src <- src_before
+  if (!is.null(src) && !(is.character(x) && length(x) == 1L &&
+                         identical(normalizePath(x), src$path)))
+    src$measured <- "recorded only"
   manifest <- list(format = "ORFik countTable_fst", version = countTable_fst_version(), region = region,
                    n_transcripts = n_tx, n_libraries = n_lib, storage = input$storage,
                    type = typeof(m), source_type = source_type, layouts = layouts, chunk_size = chunk_size, n_chunks = n_chunks,
@@ -674,12 +704,17 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
 # first compressed blocks are at the start, the last column block at the end
 .CTFST_FP <- c(head = 262144, tail = 65536)
 
-# Integrity levels, weakest first:
-#   "size"    one stat per file (what the manifest says it should be)
-#   "partial" + md5 of the first 256 KiB and the last 64 KiB (the old name "fingerprint" still
-#             works). A file that fits in those blocks is hashed whole; of a larger file the
-#             middle is NOT checked - countTable_fst_verify() reports exactly how much.
-#   "full"    + md5 of every whole file that is opened, the two index files included
+# What EVERY read checks, at every level, before it opens a file: the file's size and the
+# xxhash64 of the WHOLE file against what the writer recorded (2.1 GB/s: 9 ms for a 19 MB human
+# gene chunk, 0.3 ms for an index file). The hash of the three files the mapping comes from
+# (manifest.rds, transcripts.fst, libraries.fst) is also the key of the index cache. The levels
+# only choose which md5 is compared on top of that:
+#   "size"    no md5 (the name is historical: the content is still hashed whole)
+#   "partial" + md5 of the first 256 KiB and the last 64 KiB of every file opened (the default,
+#             the old name "fingerprint" still works)
+#   "full"    + md5 of every whole file that is opened, the two index files included. md5 is a
+#             cryptographic hash, which xxhash64 is not: use "full" (or
+#             countTable_fst_verify(integrity = "full")) before a table is published or copied.
 .CTFST_LEVELS <- c("size", "partial", "full")
 
 .ctfst_level <- function(x) {
@@ -697,16 +732,16 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
 .ctfst_fp_covered <- function(size, blocks = .CTFST_FP)
   pmin(as.numeric(size), as.numeric(blocks[["head"]]) + as.numeric(blocks[["tail"]]))
 
-# md5 of the start and the end of a file ("partial" integrity). A file that was replaced by
-# another of the same size (another table, another generation of this one) differs in its header
-# or its first data block, so this catches it for the price of reading a few hundred kB; a file
-# that fits in the two blocks is hashed whole. What it CANNOT see: a same-size change strictly
-# between the blocks - 98.3% of a 19 MB gene chunk and 51% of a 650 kB index is not hashed at this
-# level, which is why integrity = "full" exists and why countTable_fst_verify(integrity = "full")
-# is what to run before a table is published or copied.
-.ctfst_fingerprint <- function(path, blocks = .CTFST_FP) {
+# The first and the last blocks of a file, as raw bytes: the fst header and the first data block
+# (where a file of another table or another generation differs) and the tail. Hashing them is
+# what the "partial" integrity level adds on top of the whole-file xxhash64 every read makes, and
+# it is how the source count table is checked (hashing a 0.7 GB qs file whole on every read would
+# cost a third of a second). What a head/tail digest CANNOT see: a change strictly between the
+# blocks - 98.3% of a 19 MB gene chunk lies there, which is why the content check of a file that
+# is opened is the whole of it.
+.ctfst_head_tail <- function(path, blocks = .CTFST_FP) {
   size <- file.size(path)
-  if (is.na(size)) return(NA_character_)
+  if (is.na(size)) return(NULL)
   con <- file(path, "rb")
   on.exit(close(con), add = TRUE)
   n_head <- min(size, blocks[["head"]])
@@ -716,76 +751,153 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
     seek(con, where = from, origin = "start", rw = "read")
     b <- c(b, readBin(con, "raw", n = size - from))
   }
+  b
+}
+
+.ctfst_fingerprint <- function(path, blocks = .CTFST_FP) {
+  b <- .ctfst_head_tail(path, blocks)
+  if (is.null(b)) return(NA_character_)
   digest::digest(b, algo = "md5", serialize = FALSE)
 }
 
-# Every file of a region directory (manifest excluded) with its size, full md5 and fingerprint
-.ctfst_file_digests <- function(d, full = TRUE) {
-  files <- sort(setdiff(list.files(d, recursive = TRUE), "manifest.rds"))
+# xxhash64 of the same head/tail blocks: what the source count table is measured with, before and
+# after the writer reads it and on every read that asks whether it is still the file the table was
+# built from. Reading 320 kB costs about a millisecond.
+.ctfst_xx_fp <- function(path, blocks = .CTFST_FP) {
+  b <- .ctfst_head_tail(path, blocks)
+  if (is.null(b)) return(NA_character_)
+  digest::digest(b, algo = "xxhash64", serialize = FALSE)
+}
+
+# xxhash64 of a WHOLE file. Used for the three small files a read takes its mapping from
+# (manifest.rds, transcripts.fst, libraries.fst: 5 MB and ~2 ms for a 6827-library human table),
+# and it is what the index cache is keyed on.
+#
+# xxhash64 is not a cryptographic hash. Its job here is to tell bytes apart - an accidental
+# collision between two fst files is about 1 in 2^64 - while integrity = "full" still compares
+# the md5 the writer recorded. Someone who can craft a collision can also rewrite the manifest.
+.ctfst_xx <- function(path) {
+  if (is.na(file.size(path))) return(NA_character_)
+  digest::digest(file = path, algo = "xxhash64")
+}
+
+# Every file of a region directory, manifest excluded, hidden files included (a file the manifest
+# does not name is an error, so it has to be seen here)
+.ctfst_files_on_disk <- function(d)
+  sort(setdiff(list.files(d, recursive = TRUE, all.files = TRUE, no.. = TRUE), "manifest.rds"))
+
+# Every file of a region directory with its size and the four digests a read checks it against:
+# md5 and xxhash64 of the whole file, md5 ("fp") and xxhash64 ("xxfp") of its head/tail blocks
+.ctfst_file_digests <- function(d) {
+  files <- .ctfst_files_on_disk(d)
   paths <- file.path(d, files)
   data.frame(file = files, size = as.numeric(file.size(paths)),
-             md5 = if (full && length(files)) unname(tools::md5sum(paths)) else rep(NA_character_, length(files)),
+             md5 = if (length(files)) unname(tools::md5sum(paths)) else character(),
              fp = vapply(paths, .ctfst_fingerprint, character(1), USE.NAMES = FALSE),
+             xx = vapply(paths, .ctfst_xx, character(1), USE.NAMES = FALSE),
+             xxfp = vapply(paths, .ctfst_xx_fp, character(1), USE.NAMES = FALSE),
              stringsAsFactors = FALSE)
 }
 
-# The files table of a manifest, with the columns older manifests do not have
+# The files table of a manifest
 .ctfst_files_table <- function(man) {
   files <- man[["files"]]
   if (is.null(files) || !nrow(files)) return(NULL)
-  for (col in c("md5", "fp")) if (is.null(files[[col]])) files[[col]] <- NA_character_
+  for (col in c("md5", "fp", "xx", "xxfp")) if (is.null(files[[col]])) files[[col]] <- NA_character_
   files
 }
 
-# A manifest's digest set must be complete. countTable_fst_write() records a size, a full md5 and
-# a head/tail fingerprint for every file it wrote, so digests missing for SOME files cannot be
-# what the writer wrote - and exactly those files would then pass every integrity level unchecked
-# (one md5 set to NA made a "full" verification report 100% of the bytes hashed and 0 bad over a
-# reversed gene chunk, and an append then certified the reversed counts). All digests missing is
-# the one legitimate case: a table written before digests existed, which cannot be verified at all
-# and is refused by countTable_fst_verify() above the "size" level.
+# One message for "this file is not the file that was written"
+.ctfst_other_data_msg <- function(f, size, what, got, want)
+  paste0("The fst count table file ", f, " holds other data than the file that was written",
+         " (same size ", size, ", ", what, " ", got, " instead of ", want, "): a file of another",
+         " table or another generation was put in its place. Rebuild the table with",
+         " countTable_fst_write(), or restore the file.")
+
+# A manifest describes every file, completely, or it is refused.
+#
+# countTable_fst_write() records a size and four digests for every file it wrote, so a missing
+# value cannot be what the writer wrote - and exactly those files would then pass every integrity
+# level unchecked (one md5 set to NA made a "full" verification report 100% of the bytes hashed
+# and 0 bad over a reversed gene chunk; with ALL md5s missing, which used to be allowed as "a
+# table written before digests existed", a "full" read of a swapped libraries.fst returned another
+# library's counts). There is no legitimate missing digest: a table of an older format version is
+# refused by .ctfst_index() and rebuilt, not read on fewer checks.
 .ctfst_check_digests <- function(d, man) {
   files <- .ctfst_files_table(man)
-  if (is.null(files) || !nrow(files)) return(invisible(FALSE))
-  for (col in c("md5", "fp")) {
+  if (is.null(files) || !nrow(files))
+    stop("The manifest of the fst count table in ", d, " lists no files, so nothing in that",
+         " directory can be checked against it: rebuild the table with countTable_fst_write()")
+  for (col in c("size", "md5", "fp", "xx", "xxfp")) {
     na <- is.na(files[[col]])
-    if (any(na) && !all(na))
+    if (any(na))
       stop("The manifest of the fst count table in ", d, " records no ", col, " for ", sum(na),
            " of its ", nrow(files), " file(s) (",
            paste(utils::head(files$file[na], 3L), collapse = ", "),
-           "): an incomplete digest set is not something countTable_fst_write() writes, and it",
-           " would let exactly those files pass every integrity level unchecked. Rebuild the table",
-           " with countTable_fst_write(), or restore the manifest.")
+           "): countTable_fst_write() records a size and four digests for every file it writes,",
+           " and a file the manifest does not describe would pass every integrity level",
+           " unchecked. Rebuild the table with countTable_fst_write(), or restore the manifest.")
   }
   invisible(TRUE)
 }
 
-# One file of a region directory, checked against the manifest before it is read: its size
-# always, and its content unless integrity = "size" ("partial": md5 of the first and last blocks,
-# the default, which leaves the middle of a large file unchecked; "full": md5 of the whole file)
-.ctfst_file <- function(d, idx, rel, integrity = "partial") {
+# The manifest is authoritative in BOTH directions: the files in the directory must be exactly the
+# files it names. A row removed from the files table used to make the file it described unchecked
+# at every integrity level (a swapped libraries.fst then returned another library's counts, and
+# countTable_fst_verify(integrity = "full") reported the remaining 3 files as "verified, 0 bad"
+# with only a warning about the extra file), and a file the manifest does not name is either a
+# leftover of a failed rebuild or something nobody wrote.
+.ctfst_check_coverage <- function(d, man) {
+  files <- .ctfst_files_table(man)
+  if (is.null(files) || !nrow(files)) return(invisible(FALSE))   # .ctfst_check_digests() stops first
+  have <- .ctfst_files_on_disk(d)
+  want <- sort(files$file)
+  missing <- setdiff(want, have)
+  extra <- setdiff(have, want)
+  if (length(missing) || length(extra))
+    stop("The fst count table in ", d, " is not the set of files its manifest names (",
+         if (length(missing)) paste0("the manifest names ", length(missing), " file(s) that are",
+                                     " not there: ", paste(utils::head(missing, 3L), collapse = ", "))
+         else "",
+         if (length(missing) && length(extra)) "; " else "",
+         if (length(extra)) paste0(length(extra), " file(s) the manifest does not name: ",
+                                   paste(utils::head(extra, 3L), collapse = ", ")) else "",
+         "): rebuild the table with countTable_fst_write(), or restore the directory.")
+  invisible(TRUE)
+}
+
+# One file of a region directory, checked against the manifest before it is read:
+#   always      its size and the xxhash64 of the WHOLE file (2.1 GB/s here: 9 ms for a 19 MB
+#               human gene chunk, 0.3 ms for a 0.5 MB index file)
+#   "full"      + the md5 of the whole file (a cryptographic hash, for a table about to be
+#               published or copied; countTable_fst_verify(integrity = "full") is the usual way)
+# A file the manifest does not name is not read at all (see .ctfst_check_coverage).
+#
+# Why the whole file and not its first and last blocks: a single byte flipped in the MIDDLE of a
+# data file changes the counts and nothing else notices. fst does not - 25 of 25 single-byte
+# flips in the middle of an fst file (compressed and uncompressed) were read back without an
+# error and gave different values (logs/round5_fstbits.log) - and a head/tail digest cannot see
+# them either, so a read at the old default returned wrong counts for a file it had "checked".
+# known_xx: the caller (.ctfst_index) has already hashed this file for the cache key.
+.ctfst_file <- function(d, idx, rel, integrity = "partial", known_xx = NA_character_) {
   integrity <- .ctfst_level(integrity)
   f <- file.path(d, rel)
   files <- idx$files
   i <- if (is.null(files)) NA_integer_ else match(rel, files$file)
-  if (is.na(i)) return(f)
+  if (is.na(i))
+    stop("The fst count table in ", d, " needs the file ", rel, ", which its manifest does not",
+         " name: rebuild the table with countTable_fst_write()")
   size <- file.size(f)
   if (!isTRUE(size == files$size[i]))
     stop("The fst count table file ", f, " is incomplete or changed since it was written",
          " (", size, " bytes, manifest says ", files$size[i],
          "): rebuild the table with countTable_fst_write()")
-  if (identical(integrity, "size")) return(f)
-  want <- if (identical(integrity, "full")) files$md5[i] else files$fp[i]
-  # no digest at all: a table written before they were recorded, where the size is all there is
-  # (a manifest missing a digest for only SOME files is refused by .ctfst_check_digests())
-  if (is.na(want)) return(f)
-  got <- if (identical(integrity, "full")) unname(tools::md5sum(f)) else
-    .ctfst_fingerprint(f, idx$fp_blocks)
-  if (!identical(got, want))
-    stop("The fst count table file ", f, " holds other data than the file that was written",
-         " (same size ", size, ", ", integrity, " ", got, " instead of ", want, "): a file of",
-         " another table or another generation was put in its place. Rebuild the table with",
-         " countTable_fst_write(), or restore the file.")
+  got <- if (!is.na(known_xx)) known_xx else .ctfst_xx(f)
+  if (!identical(got, files$xx[i]))
+    stop(.ctfst_other_data_msg(f, size, "xxhash64", got, files$xx[i]))
+  if (!identical(integrity, "full")) return(f)
+  got <- unname(tools::md5sum(f))
+  if (!identical(got, files$md5[i])) stop(.ctfst_other_data_msg(f, size, "md5", got, files$md5[i]))
   f
 }
 
@@ -814,10 +926,8 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
       idx <- list(files = files, fp_blocks = if (is.null(man[["fp_blocks"]])) .CTFST_FP else man[["fp_blocks"]])
       for (rel in files$file) .ctfst_file(d, idx, rel, integrity)
     }
-    extra <- setdiff(sort(setdiff(list.files(d, recursive = TRUE), "manifest.rds")), files$file)
-    if (length(extra))
-      warning("The fst count table in ", d, " has files that its manifest does not list (",
-              paste(utils::head(extra, 3L), collapse = ", "), ")", call. = FALSE)
+    # exactly the files the manifest names, no more (an extra file used to be a warning)
+    .ctfst_check_coverage(d, man)
   }
   if (isTRUE(man[["requires_fst_fork"]]) && !.ctfst_fork_available())
     stop("Libraries were appended to the fst count table in ", d,
@@ -825,20 +935,43 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
   invisible(TRUE)
 }
 
+# What the source count table was when the fst table was written: its size, its mtime and the
+# xxhash64 of its first and last blocks. The digest is why a replaced source is DETECTED and not
+# merely described: a source rewritten with the same size and mtime (or one replaced in the second
+# between the writer reading it and stat'ing it) differs in its first blocks.
+.ctfst_source_info <- function(source, measured = "read by the writer") {
+  if (is.null(source) || !is.character(source) || !length(source) || is.na(source[1L]) ||
+      !nzchar(source[1L]) || !file.exists(source[1L])) return(NULL)
+  info <- file.info(source[1L], extra_cols = FALSE)
+  list(path = normalizePath(source[1L]), size = as.numeric(info$size),
+       mtime = as.numeric(info$mtime), xxfp = .ctfst_xx_fp(source[1L]), measured = measured)
+}
+
 # Is the table older than the count table it was built from? (a rebuild that failed leaves the
-# old files in place, and a caller would read them as current)
+# old files in place, and a caller would read them as current). Size and mtime first, then the
+# head/tail digest, which costs about a millisecond and catches a source replaced in place.
 .ctfst_check_source <- function(d, man, allow_stale = FALSE) {
   # [["..."]]: man$source would partially match man$source_type
   src <- man[["source"]]
   if (is.null(src) || is.null(src$path) || !nzchar(src$path) || !file.exists(src$path))
     return(invisible(FALSE))
-  info <- file.info(src$path)
-  if (isTRUE(as.numeric(info$size) == as.numeric(src$size)) &&
-      isTRUE(abs(as.numeric(info$mtime) - as.numeric(src$mtime)) < 1e-3)) return(invisible(FALSE))
+  info <- file.info(src$path, extra_cols = FALSE)
+  how <- character()
+  if (!isTRUE(as.numeric(info$size) == as.numeric(src$size)))
+    how <- c(how, paste0("size ", src$size, " -> ", info$size))
+  if (!isTRUE(abs(as.numeric(info$mtime) - as.numeric(src$mtime)) < 1e-3))
+    how <- c(how, paste0("mtime ",
+                         format(as.POSIXct(src$mtime, origin = "1970-01-01", tz = "UTC"), tz = "UTC"),
+                         " -> ", format(info$mtime, tz = "UTC")))
+  if (!length(how) && !is.null(src[["xxfp"]]) && !is.na(src[["xxfp"]])) {
+    got <- .ctfst_xx_fp(src$path)
+    if (!identical(got, src[["xxfp"]]))
+      how <- c(how, paste0("same size and mtime, but its first and last blocks hash to ", got,
+                           " instead of ", src[["xxfp"]]))
+  }
+  if (!length(how)) return(invisible(FALSE))
   msg <- paste0("The fst count table in ", d, " is stale: its source ", src$path,
-                " changed after the table was written (size ", src$size, " -> ", info$size,
-                ", mtime ", format(as.POSIXct(src$mtime, origin = "1970-01-01", tz = "UTC"), tz = "UTC"),
-                " -> ", format(info$mtime, tz = "UTC"),
+                " changed after the table was written (", paste(how, collapse = ", "),
                 "). Rebuild it with countTable_fst_write() / countTable_fst_regions(),",
                 " or read it anyway with allow_stale = TRUE.")
   if (isTRUE(allow_stale)) { warning(msg, call. = FALSE); return(invisible(TRUE)) }
@@ -929,17 +1062,25 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
 #
 # Decided on Sys.readlink() of the entry, not on the resolved path: normalizePath() of the entry
 # follows the link too, so a link and the directory it points at cannot be told apart by it.
-# When the entry is missing (an interrupted swap, whose pending generation is read where it lies)
-# the strict rule applies: that data must be in this table's own store.
-.ctfst_check_identity <- function(data_dir, root, region, man) {
+# When the entry is missing (an interrupted swap, whose pending data is read where it lies) the
+# strict rule applies: that data must be in this table's own store, and the only directory there
+# that may carry a name other than the one its manifest records is the one THIS region's own swap
+# marker says was moved aside (pending = "replaced directory"). There is no exception by name: a
+# generation of another table copied in under a "legacy-" name used to be read as this table and
+# returned the other table's counts, and countTable_fst_verify() passed on it.
+.ctfst_check_identity <- function(data_dir, root, region, man, pending = NA_character_) {
   gen <- man[["generation"]]
-  if (is.null(gen) || !nzchar(as.character(gen))) return(invisible(FALSE))   # before generations
+  if (is.null(gen) || !nzchar(as.character(gen)))
+    stop("The fst count table in ", data_dir, " records no generation in its manifest: it was",
+         " written by an older version of this format. Rebuild it with countTable_fst_write()",
+         " (massiveNGSpipe: collection_count_fst()).")
   entry <- file.path(root, region)
   link <- suppressWarnings(tryCatch(Sys.readlink(entry), error = function(e) NA_character_))
   plain_dir <- (is.na(link) || !nzchar(link)) && dir.exists(entry)
   store <- normalizePath(.ctfst_gen_store(root, region), mustWork = FALSE)
   in_store <- identical(normalizePath(dirname(data_dir), mustWork = FALSE), store)
   # a plain region directory that is not itself inside the generation store: the table as it lies
+  # (a tree copied with cp -L / rsync -L / a zip, which is how a copy of a published table arrives)
   if (plain_dir && !in_store &&
       identical(data_dir, normalizePath(entry, mustWork = FALSE))) return(invisible(FALSE))
   if (!in_store)
@@ -947,139 +1088,97 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
          ", which is not in its own generation store (", store, "): it points at another table.",
          " Rebuild it with countTable_fst_write(), or fix the link.")
   if (!identical(basename(data_dir), as.character(gen)) &&
-      !startsWith(basename(data_dir), "legacy-"))
+      !identical(as.character(pending), "replaced directory"))
     stop("The fst count table directory ", data_dir, " is not the generation its manifest names (",
          gen, "): a generation of another table or another write was put in its place. Rebuild it",
          " with countTable_fst_write(), or restore the generation.")
   invisible(TRUE)
 }
 
-# The two files the index is parsed from. A cached index is the parse of THEIR bytes, so the cache
-# key carries their size and mtime and the cached entry remembers what was measured on them.
+# The two files the index is parsed from, and the three files whose CONTENT keys the cache (the
+# manifest is one of them: a changed manifest must not be read through a cached parse either).
 .CTFST_INDEX_FILES <- c("transcripts.fst", "libraries.fst")
-
-# Size, mtime and - at a level that hashes - the digest of a file as it is right now. info is
-# passed in where the caller has already stat'ed the file: on a network mount a stat costs about
-# a millisecond, which is a third of a warm "size" read.
-.ctfst_measure <- function(path, level, fp_blocks, info = file.info(path, extra_cols = FALSE)) {
-  list(level = level, size = as.numeric(info$size), mtime = as.numeric(info$mtime),
-       digest = if (identical(level, "size")) NA_character_ else
-         if (identical(level, "full")) unname(tools::md5sum(path)) else
-           .ctfst_fingerprint(path, fp_blocks))
-}
-
-# Measure a file and compare it with what the manifest says it should be: the check .ctfst_file()
-# makes, but it hands the measurement back, so a parse can remember the bytes it came from and a
-# later read can tell "the same bytes" from "bytes that match the manifest too".
-.ctfst_check_measure <- function(path, files, rel, level, fp_blocks,
-                                 info = file.info(path, extra_cols = FALSE)) {
-  now <- .ctfst_measure(path, level, fp_blocks, info)
-  i <- if (is.null(files)) NA_integer_ else match(rel, files$file)
-  if (!is.na(i)) {
-    if (!isTRUE(now$size == as.numeric(files$size[i])))
-      stop("The fst count table file ", path, " is incomplete or changed since it was written",
-           " (", now$size, " bytes, manifest says ", files$size[i],
-           "): rebuild the table with countTable_fst_write()")
-    want <- if (identical(level, "full")) files$md5[i] else
-      if (identical(level, "partial")) files$fp[i] else NA_character_
-    if (!is.na(want) && !identical(now$digest, want))
-      stop("The fst count table file ", path, " holds other data than the file that was written",
-           " (same size ", now$size, ", ", level, " ", now$digest, " instead of ", want,
-           "): a file of another table or another generation was put in its place. Rebuild the",
-           " table with countTable_fst_write(), or restore the file.")
-  }
-  now
-}
+.CTFST_KEY_FILES <- c("manifest.rds", .CTFST_INDEX_FILES)
 
 # Drop every cached index of a region (all its generations). Called when a region is published,
-# recovered or verified: an index must never outlive the bytes it was parsed from.
+# recovered or verified. With a content key this is belt and braces - a changed file is a miss
+# anyway - but it keeps the cache at one entry per region.
 .ctfst_cache_drop <- function(root, region) {
   prefix <- paste(normalizePath(root, mustWork = FALSE), region, "", sep = "\x1f")
   for (k in ls(.ctfst_cache)) if (startsWith(k, prefix)) rm(list = k, envir = .ctfst_cache)
   invisible(TRUE)
 }
 
-# Is a cached index still the parse of the bytes that are on disk now, and do those bytes still
-# match the manifest at the level this read asks for?
+# Index tables of a region directory (transcripts, libraries, manifest), cached per region.
 #
-# A warm read used to answer from the parsed index without looking at the index files again, so a
-# parse of CORRUPT bytes outlived the corruption: a verification that correctly rejected a
-# libraries.fst with two fst names swapped had already cached the parse of it, and after the file
-# was restored every read in that session still answered from the swapped mapping (library A
-# returned library C's counts, and an append wrote the swapped mapping into the new generation).
-# The cache key now carries the size and mtime of both index files, so bytes that changed are a
-# miss; here their content is checked against the manifest at the requested level, exactly as a
-# cold read does, and against the digest measured when the index was parsed. FALSE means "parse
-# them again" (not an error): the bytes are whole, they are simply not the ones in memory.
-.ctfst_index_fresh <- function(hit, data_dir, level, idx_info = NULL) {
-  for (i in seq_along(.CTFST_INDEX_FILES)) {
-    rel <- .CTFST_INDEX_FILES[i]
-    seen <- hit$seen[[rel]]
-    if (is.null(seen)) return(FALSE)
-    now <- .ctfst_check_measure(file.path(data_dir, rel), hit$files, rel, level, hit$fp_blocks,
-                                info = if (is.null(idx_info))
-                                         file.info(file.path(data_dir, rel), extra_cols = FALSE)
-                                       else idx_info[i, , drop = FALSE])
-    if (!isTRUE(now$size == seen$size) || !isTRUE(now$mtime == seen$mtime)) return(FALSE)
-    if (identical(seen$level, level) && !identical(now$digest, seen$digest)) return(FALSE)
-    if (.ctfst_level_rank(level) > .ctfst_level_rank(seen$level)) hit$seen[[rel]] <- now
-  }
-  TRUE
-}
-
-# Index tables of a region directory, cached per generation + manifest mtime/size + the mtime and
-# size of the two index files it was parsed from. region and root are given because the directory
-# may be a pending generation (.ctfst_gen/<region>/<stamp>) and not the region entry itself.
-.ctfst_index <- function(d, region = basename(d), root = dirname(d), integrity = "partial") {
+# The cache is keyed on the CONTENT of the three files the mapping comes from: the xxhash64 of
+# manifest.rds, transcripts.fst and libraries.fst, hashed on every call (5 MB and ~2 ms for a
+# 6827-library human table). That is the correctness of this reader: a cache hit is, by
+# construction, the parse of the bytes that are on disk now, so no size, mtime, inode or path is
+# trusted, and a file restored, replaced or repaired is a MISS that parses again with every check.
+# The metadata-keyed version served a parse of corrupt bytes after the file had been put back
+# (library A returned library C's counts for the rest of the session, at integrity = "full").
+#
+# region and root are given because the directory may be a pending generation
+# (.ctfst_gen/<region>/<stamp>) and not the region entry itself; pending comes from
+# .ctfst_locate() and says which of those it is.
+.ctfst_index <- function(d, region = basename(d), root = dirname(d), integrity = "partial",
+                         pending = NA_character_) {
   integrity <- .ctfst_level(integrity)
   root <- normalizePath(root, mustWork = FALSE)
   # the generation this region entry resolves to now: every file of one read then comes from the
   # same generation, so a swap during a read cannot mix two of them
   data_dir <- normalizePath(d, mustWork = TRUE)
-  mf <- file.path(data_dir, "manifest.rds")
-  # extra_cols = FALSE: without it file.info() also looks up the owner and group NAMES of every
-  # path (getpwuid/getgrgid), which costs more than the stat itself and showed up as 4 ms per warm
-  # read of the human table
-  info <- file.info(mf, extra_cols = FALSE)
-  idx_info <- file.info(file.path(data_dir, .CTFST_INDEX_FILES), extra_cols = FALSE)
-  key <- paste(root, region, data_dir, as.numeric(info$mtime), info$size,
-               paste(as.numeric(idx_info$size), as.numeric(idx_info$mtime), collapse = ","),
-               sep = "\x1f")
+  key_paths <- file.path(data_dir, .CTFST_KEY_FILES)
+  xx <- vapply(key_paths, .ctfst_xx, character(1), USE.NAMES = FALSE)
+  if (anyNA(xx))
+    stop("The fst count table in ", data_dir, " has no ",
+         paste(.CTFST_KEY_FILES[is.na(xx)], collapse = ", "),
+         ": rebuild it with countTable_fst_write(), or - if a writer published a new generation",
+         " while this one was being read and removed it (keep_generations) - read it again.")
+  key <- paste(c(root, region, data_dir, xx), collapse = "\x1f")
   hit <- .ctfst_cache[[key]]
   if (!is.null(hit)) {
-    # never serve an index at a level weaker than the caller asked for, and never serve one whose
-    # index files are not the bytes it was parsed from (then parse them again)
-    eff <- .CTFST_LEVELS[max(.ctfst_level_rank(hit$integrity), .ctfst_level_rank(integrity))]
-    if (isTRUE(.ctfst_index_fresh(hit, data_dir, eff, idx_info))) {
-      hit$integrity <- eff
-      return(hit)
+    # A warm read checks what a cold read checks: the directory still has exactly the files the
+    # manifest names, at the sizes it names (58 stats and one list.files, ~0.3 ms for a human
+    # table). Without it a session that had read a region once answered from its cached index
+    # while a sibling file of the same region was torn or gone.
+    .ctfst_check_dir(data_dir, region, hit$manifest, hit$tx, hit$libs)
+    # the same bytes as when this was parsed (that is what the key says). The only check a weaker
+    # read may have left undone is the md5 of the two index files, so "full" makes it now.
+    if (.ctfst_level_rank(integrity) > .ctfst_level_rank(hit$integrity)) {
+      for (i in seq_along(.CTFST_INDEX_FILES))
+        .ctfst_file(data_dir, hit, .CTFST_INDEX_FILES[i], integrity,
+                    xx[match(.CTFST_INDEX_FILES[i], .CTFST_KEY_FILES)])
+      hit$integrity <- integrity
     }
+    return(hit)
   }
-  # a stale or absent entry: this region is parsed again from what is on disk now
   .ctfst_cache_drop(root, region)
-  man <- readRDS(mf)
-  if (!identical(man$format, "ORFik countTable_fst") || man$version > countTable_fst_version())
-    stop("Unsupported fst count table format in ", d, " (version ", man$version, ")")
-  .ctfst_check_identity(data_dir, root, region, man)
+  man <- readRDS(file.path(data_dir, "manifest.rds"))
+  if (!identical(man$format, "ORFik countTable_fst"))
+    stop("Not an fst count table: ", file.path(data_dir, "manifest.rds"))
+  if (!isTRUE(as.integer(man$version) == countTable_fst_version()))
+    stop("The fst count table in ", d, " is format version ", man$version, "; this ORFik reads",
+         " version ", countTable_fst_version(), " (an older table does not record everything a",
+         " read checks). Rebuild it with countTable_fst_write() (massiveNGSpipe:",
+         " collection_count_fst()).")
+  .ctfst_check_identity(data_dir, root, region, man, pending)
   .ctfst_check_digests(data_dir, man)
+  .ctfst_check_coverage(data_dir, man)
   val <- new.env(parent = emptyenv())
   val$dir <- data_dir; val$region <- region; val$root <- root; val$manifest <- man
-  # expected size, md5 and head/tail fingerprint of every file, checked again when the file is
-  # opened (a file truncated or replaced during a session, by an interrupted append, a killed copy
-  # or a same-size file of another table, must not be read as if it were the one that was written)
+  # expected size and digests of every file, checked again when the file is opened (a file
+  # truncated or replaced during a session, by a killed copy or a same-size file of another
+  # table, must not be read as if it were the one that was written)
   val$files <- .ctfst_files_table(man)
   val$fp_blocks <- if (is.null(man[["fp_blocks"]])) .CTFST_FP else man[["fp_blocks"]]
   val$integrity <- integrity
-  # the two index files are checked at the level the caller asked for, not at the default: with
-  # integrity = "full" that is the md5 of the whole file (a human index is megabytes, so "partial"
-  # leaves most of it unchecked). What was measured is kept: every later read of this cached index
-  # compares the files with it, so the parse can never outlive the bytes it came from.
-  val$seen <- list()
-  for (i in seq_along(.CTFST_INDEX_FILES)) {
-    rel <- .CTFST_INDEX_FILES[i]
-    val$seen[[rel]] <- .ctfst_check_measure(file.path(data_dir, rel), val$files, rel, integrity,
-                                            val$fp_blocks, info = idx_info[i, , drop = FALSE])
-  }
+  # the two index files, against the manifest, with the hashes already measured for the key: the
+  # bytes this parse comes from are the bytes of the table the manifest describes - not merely
+  # bytes of the right size
+  for (rel in .CTFST_INDEX_FILES)
+    .ctfst_file(data_dir, val, rel, integrity, xx[match(rel, .CTFST_KEY_FILES)])
   tx <- fst::read_fst(file.path(data_dir, "transcripts.fst"), as.data.table = TRUE)
   libs <- fst::read_fst(file.path(data_dir, "libraries.fst"), as.data.table = TRUE)
   .ctfst_check_dir(data_dir, region, man, tx, libs)
@@ -1268,21 +1367,35 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
 #' @param gene_layout_max integer, default 2000
 #' @param allow_stale logical, default FALSE: a table whose source count table changed after it
 #' was written (a rebuild that failed left the old files in place) is an error; TRUE warns instead
-#' @param integrity how much of every file that is opened (the two index files included) is
-#' checked against the manifest:
+#' @param integrity which md5 a read compares on top of the content check it always makes.
+#' Whatever the level, a read compares the size and the xxhash64 of the WHOLE of every file it
+#' opens with what the writer recorded (2.1 GB/s: 9 ms for a 19 MB human gene chunk), and the
+#' hash of manifest.rds, transcripts.fst and libraries.fst is also the key of the index cache, so
+#' a cached parse can only ever be served for the bytes it was parsed from. The levels add:
 #' \itemize{
-#'   \item "size": the file size only, cheapest
-#'   \item "partial" (default, also under its old name "fingerprint"): md5 of the first 256 KiB
-#'     and the last 64 KiB. A file smaller than that is hashed whole; of a larger file the middle
-#'     is NOT checked, so this catches a file replaced by another of the same size (another table,
-#'     another generation: they differ in the header or the first data block) but not a same-size
-#'     change in the middle of a large file. \code{\link{countTable_fst_verify}} reports exactly
-#'     what fraction a level hashed.
-#'   \item "full": md5 of every whole file the read opens, index files included
+#'   \item "size": no md5 (the name is historical - the content is hashed whole at this level
+#'     too); the cheapest read that is still content-checked
+#'   \item "partial" (default, also under its old name "fingerprint"): the md5 of the first
+#'     256 KiB and the last 64 KiB of every file opened
+#'   \item "full": md5 of every whole file the read opens, index files included. md5 is a
+#'     cryptographic hash, which xxhash64 is not (an accidental xxhash64 collision between two
+#'     fst files is about 1 in 2^64; a crafted one is possible, by someone who could rewrite the
+#'     manifest anyway).
 #' }
 #' Set another default with \code{options(ORFik.ctfst_integrity = ...)}.
 #' \code{\link{countTable_fst_verify}} checks every file of a table at once, which is what to run
 #' before a table is published or copied.
+#'
+#' What a read can see while a build of the same region runs: readers take no lock and never
+#' rename anything, and a publish is one \code{rename()} of the region entry, so a reader
+#' resolves either the whole old or the whole new generation and every file of one read comes
+#' from the directory it resolved at the start, each checked against the manifest of THAT
+#' directory. Two things a concurrent build can do to a read in progress: remove the generation
+#' it resolved (only when more than \code{keep_generations} writes land during one read), and
+#' leave the region entry missing for the moment of a first swap over a plain directory. Both
+#' end as an error naming the file or the swap - never as counts mixed from two generations, and
+#' never as another table's counts. \code{\link{countTable_fst_recover}} and the builder are
+#' the only things that rename, and they hold the region's writer lock.
 #' @param threads integer or NULL, fst threads during the read (restored afterwards). NULL
 #' (default): 4 for the gene layout (many small columns: few threads are faster), all fst
 #' threads for the library layout (large columns: decompression scales)
@@ -1306,7 +1419,7 @@ countTable_fst <- function(path, region = "mrna", genes = NULL, transcripts = NU
   integrity <- .ctfst_level(integrity)
   loc <- .ctfst_locate(path, region)
   d <- loc$dir
-  idx <- .ctfst_index(d, loc$region, loc$root, integrity)
+  idx <- .ctfst_index(d, loc$region, loc$root, integrity, loc$pending)
   man <- idx$manifest
   .ctfst_check_source(d, man, allow_stale)
   rows <- .ctfst_tx_rows(transcripts, genes, idx)
@@ -1362,7 +1475,7 @@ countTable_fst_index <- function(path, region = "mrna", what = c("transcripts", 
                                  allow_stale = TRUE) {
   what <- match.arg(what)
   loc <- .ctfst_locate(path, region)
-  idx <- .ctfst_index(loc$dir, loc$region, loc$root)
+  idx <- .ctfst_index(loc$dir, loc$region, loc$root, pending = loc$pending)
   .ctfst_check_source(loc$dir, idx$manifest, allow_stale)
   switch(what, transcripts = data.table::copy(idx$tx), libraries = data.table::copy(idx$libs),
          manifest = idx$manifest)
@@ -1554,12 +1667,15 @@ countTable_fst_append <- function(path, region = "mrna", x, compress = NULL, val
 #' the first 256 KiB and the last 64 KiB of the file, which leaves the middle of a large file
 #' unchecked).
 #' @inheritParams countTable_fst
-#' @param integrity "full" (default, md5 of every whole file), "partial" (md5 of the first
-#' 256 KiB and the last 64 KiB of each file, "fingerprint" is the same thing) or "size". The
-#' message and the returned table say how many bytes were really hashed (\code{checked_bytes}).
+#' @param integrity which md5 is compared on top of the whole-file xxhash64 that every level
+#' checks: "full" (default, md5 of every whole file), "partial" (md5 of the first 256 KiB and the
+#' last 64 KiB of each file, "fingerprint" is the same thing) or "size" (no md5). Every level
+#' hashes every byte of every file with xxhash64 and counts a file that does not match as bad;
+#' \code{checked_bytes} and the message say how much of the data the md5 of this level covered.
 #' @param error logical, default TRUE: a file that does not match is an error; FALSE returns the
 #' table of results instead
-#' @return invisibly a data.table with one row per file (file, size, size_ok, content_ok)
+#' @return invisibly a data.table with one row per file (file, size, size_ok, xx_ok, content_ok,
+#' checked_bytes)
 #' @family countTable
 #' @export
 #' @examples
@@ -1581,7 +1697,7 @@ countTable_fst_verify <- function(path, region = "mrna",
   on.exit(.ctfst_cache_drop(loc$root, loc$region), add = TRUE)
   # the index itself is opened on size only: every file, the index files included, is then checked
   # at the requested level by the loop below, so error = FALSE can report instead of stopping
-  idx <- .ctfst_index(d, loc$region, loc$root, "size")
+  idx <- .ctfst_index(d, loc$region, loc$root, "size", loc$pending)
   man <- idx$manifest
   .ctfst_check_dir(idx$dir, idx$region, man, idx$tx, idx$libs)
   .ctfst_check_source(idx$dir, man, allow_stale = allow_stale)
@@ -1594,10 +1710,14 @@ countTable_fst_verify <- function(path, region = "mrna",
          paste0(need, " in its manifest"), ": it was written before file digests were recorded,",
          " so its content cannot be verified. Rebuild it with countTable_fst_write().")
   res <- data.table::data.table(file = files$file, size = as.numeric(files$size),
-                                size_ok = NA, content_ok = NA, checked_bytes = 0)
+                                size_ok = NA, xx_ok = NA, content_ok = NA, checked_bytes = 0)
   for (i in seq_len(nrow(res))) {
     f <- file.path(idx$dir, res$file[i])
     res$size_ok[i] <- isTRUE(file.size(f) == res$size[i])
+    # the whole file, xxhash64, at EVERY level: this is what a read checks before it opens a
+    # file, so a verification must not report a file as checked on less than that
+    res$xx_ok[i] <- if (!isTRUE(res$size_ok[i])) FALSE else
+      identical(.ctfst_xx(f), files$xx[i])
     res$content_ok[i] <- if (!isTRUE(res$size_ok[i])) FALSE else
       if (identical(integrity, "size")) NA else {
         want <- if (identical(integrity, "full")) files$md5[i] else files$fp[i]
@@ -1615,16 +1735,17 @@ countTable_fst_verify <- function(path, region = "mrna",
   }
   # Above "size", a file whose content could not be checked is NOT a verified file: an unchecked
   # file counts as bad, so a verification can never report a pass over something it did not read.
-  bad <- if (identical(integrity, "size")) res[!(size_ok %in% TRUE)] else
-    res[!(size_ok %in% TRUE) | !(content_ok %in% TRUE)]
+  bad <- if (identical(integrity, "size")) res[!(size_ok %in% TRUE) | !(xx_ok %in% TRUE)] else
+    res[!(size_ok %in% TRUE) | !(xx_ok %in% TRUE) | !(content_ok %in% TRUE)]
   if (nrow(bad) && isTRUE(error))
     stop(nrow(bad), " file(s) of the fst count table in ", d, " do not match its manifest or could",
          " not be checked at all (", paste(utils::head(bad$file, 5L), collapse = ", "),
          "): rebuild the table with countTable_fst_write(), or restore them")
   pct <- if (sum(res$size) > 0) 100 * sum(res$checked_bytes) / sum(res$size) else 100
   n_unchecked <- sum(is.na(res$content_ok) & !identical(integrity, "size"))
-  message("- fst count table ", d, ": ", nrow(res), " file(s) verified (", integrity, ", ",
-          signif(pct, 4), "% of ", signif(sum(res$size) / 2^20, 3), " MB hashed), ", nrow(bad),
+  message("- fst count table ", d, ": ", nrow(res), " file(s) verified (every byte hashed with",
+          " xxhash64; ", integrity, " md5 over ", signif(pct, 4), "% of ",
+          signif(sum(res$size) / 2^20, 3), " MB), ", nrow(bad),
           " bad", if (n_unchecked) paste0(" (", n_unchecked, " with no digest in the manifest)"))
   invisible(res[])
 }

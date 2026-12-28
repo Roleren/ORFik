@@ -1,3 +1,54 @@
+ORFik 1.29.49
+=============
+
+    o countTable_fst(): correctness is content-addressed, not keyed on
+      file metadata (the fifth review found that a read still returned
+      another library's counts with integrity = "full").
+      - the in-memory index cache is keyed on the xxhash64 of the bytes of
+        manifest.rds, transcripts.fst and libraries.fst, measured on every
+        call (5 MB and ~2 ms for a 6827-library human table). A cache hit
+        is therefore the parse of the bytes that are on disk now: no size,
+        mtime, inode or path is trusted anywhere. Before, the key carried
+        the size and mtime of the index files, so a file restored with the
+        same size and mtime after a failed read was a cache HIT and the
+        parse of the corrupt bytes answered every later read of the
+        session (library A returned library C's counts at "full").
+      - every file a read opens is content-checked at every integrity
+        level: its size and the xxhash64 of its first 256 KiB and last
+        64 KiB (about a millisecond), and the two index files whole.
+        integrity = "size" no longer answers from a file that was
+        replaced by another of the same size, and "partial" / "full" add
+        the md5s as before.
+      - the manifest is authoritative in both directions: the files in the
+        region directory must be exactly the files it names, each with a
+        size and all four digests, at every level and in
+        countTable_fst_verify(). Before, removing one row from the files
+        table made that file unchecked at every level (a swapped
+        libraries.fst returned another library's counts) while
+        verify(integrity = "full") reported the remaining files as
+        "verified, 0 bad" with a warning about the extra file.
+      - no exception by name: a directory in the generation store that is
+        not the generation its manifest records is refused, whatever it is
+        called. A foreign generation named "legacy-wrong" used to be read
+        as this table (it returned the other table's counts) and verified
+        4/4.
+      - the source count table is measured (size, mtime, xxhash64 of its
+        first and last blocks) BEFORE it is read and again after, so a
+        source replaced while the writer reads it is an error instead of a
+        manifest that records the replacement and certifies the counts of
+        what was there before; a source replaced in place afterwards,
+        with its size and mtime put back, makes the table stale on read
+        instead of fresh. The manifest says whether its source record was
+        measured around the read ("read by the writer") or only recorded
+        for a table passed in memory ("recorded only").
+      - a warm read now makes the same checks as a cold read (the region
+        still holds exactly the files of its manifest, at their sizes).
+      - manifest format version 2. A version 1 table is refused with "
+        rebuild it", not read on fewer checks; countTable_fst_write() /
+        collection_count_fst() write version 2.
+      - countTable_fst_append() stays disabled (1.29.48): a table is
+        always written whole and published with one rename.
+
 ORFik 1.29.47
 =============
 

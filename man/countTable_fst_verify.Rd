@@ -18,9 +18,11 @@ one, or an ORFik \code{\link{experiment}}}
 
 \item{region}{character(1), default "mrna"}
 
-\item{integrity}{"full" (default, md5 of every whole file), "partial" (md5 of the first
-256 KiB and the last 64 KiB of each file, "fingerprint" is the same thing) or "size". The
-message and the returned table say how many bytes were really hashed (\code{checked_bytes}).}
+\item{integrity}{which md5 is compared on top of the whole-file xxhash64 that every level
+checks: "full" (default, md5 of every whole file), "partial" (md5 of the first 256 KiB and the
+last 64 KiB of each file, "fingerprint" is the same thing) or "size" (no md5). Every level
+hashes every byte of every file with xxhash64 and counts a file that does not match as bad;
+\code{checked_bytes} and the message say how much of the data the md5 of this level covered.}
 
 \item{allow_stale}{logical, default FALSE: a table whose source count table changed after it
 was written (a rebuild that failed left the old files in place) is an error; TRUE warns instead}
@@ -29,7 +31,8 @@ was written (a rebuild that failed left the old files in place) is an error; TRU
 table of results instead}
 }
 \value{
-invisibly a data.table with one row per file (file, size, size_ok, content_ok)
+invisibly a data.table with one row per file (file, size, size_ok, xx_ok, content_ok,
+checked_bytes)
 }
 \description{
 Checks every file of a region directory against the size, md5 and fingerprint the manifest
