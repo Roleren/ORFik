@@ -248,14 +248,49 @@ scaledWindowPositions <- function(grl, reads, scaleTo = 100,
   if (length(scaleTo) == 1) {
     cov[position > scaleTo, position := scaleTo]
   } else {
-    if (any(cov[, .(max = max(position)), by = genes]$max > scaleTo)) {
-      index <- cov[, .(ind = which.max(position)), by = genes]$ind
-      cov[index, position := scaleTo]
-    }
+    # Cap every window at its own scaleTo (floating point can give scaleTo + 1 at the last position).
+    # Before, the per-gene maxima were compared with the whole scaleTo vector and the rows to cap were
+    # chosen by their index inside the gene, so other genes' rows were changed and the overshoot stayed.
+    cap <- as.numeric(scaleTo)[cov$genes]
+    over <- which(cov$position > cap)
+    if (length(over) > 0) data.table::set(cov, over, "position", cap[over])
   }
 
   # mean counts per position per group
+  if (drop.zero.dt && identical(scoring, "meanPos") && nrow(cov) > 0) {
+    # Zero positions were dropped, so a mean over the remaining rows would average only the covered
+    # positions of a bin: divide the bin sum by the number of window positions in that bin instead
+    # (same values as drop.zero.dt = FALSE, without the zero rows).
+    res <- cov[, .(score = sum(count, na.rm = TRUE)), by = list(genes, position)]
+    res[, score := score / scaled_bin_sizes(genes, position, widthPerGroup(grl, FALSE), scaleTo)]
+    return(res[])
+  }
   return(coverageScorings(cov, scoring, copy.dt = FALSE))
+}
+
+#' Number of window positions in each scaled bin
+#'
+#' For scaledWindowPositions: position p of a window of width w goes to bin
+#' min(ceiling((scaleTo / w) * p), scaleTo); counted exactly with the same floating point
+#' expression over a small candidate range of positions around each bin.
+#' @param genes integer, window index per bin
+#' @param bins numeric, the scaled bins
+#' @param widths integer, width of every window
+#' @param scaleTo numeric, length 1 or length(widths)
+#' @return integer, number of positions in each bin
+#' @keywords internal
+#' @noRd
+scaled_bin_sizes <- function(genes, bins, widths, scaleTo) {
+  f <- (scaleTo / widths)[genes]
+  w <- widths[genes]
+  s <- if (length(scaleTo) == 1) rep.int(scaleTo, length(genes)) else scaleTo[genes]
+  lo <- pmax(1, floor((bins - 1) * w / s) - 1)
+  hi <- pmin(w, ceiling(bins * w / s) + 1)
+  len <- as.integer(pmax(hi - lo + 1, 0))
+  id <- rep.int(seq_along(lo), len)
+  p <- rep.int(lo, len) + (sequence(len) - 1)
+  b <- pmin(ceiling(f[id] * p), s[id])
+  tabulate(id[b == bins[id]], nbins = length(lo))
 }
 
 #' Add a coverage scoring scheme
@@ -542,7 +577,7 @@ coveragePerTiling <- function(grl, reads, is.sorted = FALSE,
     score.defined <- is.numeric(weight) | (weight[1] %in% colnames(mcols(reads)))
     # Point reads (5' ends, P-sites) into a table: map them straight to window positions instead of building
     # genome coverage per call; same table, NULL when the fast path does not apply (speed_20261130).
-    coverage <- if (score.defined && as.data.table) coverage_points_per_tiling(grl, reads, weight)
+    coverage <- if (score.defined) coverage_points_per_tiling(grl, reads, weight)
     if (!is.null(coverage)) {
     } else if (score.defined) {
       seqinfo.is.correct <- identical(seqlengths(reads), seqlengths(grl)) & !anyNA(seqlengths(grl))
@@ -580,7 +615,7 @@ coveragePerTiling <- function(grl, reads, is.sorted = FALSE,
 coverage_points_per_tiling <- function(grl, reads, weight) {
   if (!is(reads, "GRanges") || !is(grl, "GRangesList") || length(grl) == 0) return(NULL)
   if (identical(attr(reads, "rna_strand"), "unstranded")) return(NULL)
-  if (length(reads) == 0 || any(width(reads) != 1L) || !all(as.integer(strand(reads)) %in% 1:2)) return(NULL)
+  if (length(reads) == 0 || any(width(reads) != 1L) || !all(runValue(strand(reads)) %in% c("+", "-"))) return(NULL)
   w <- if (is.character(weight)) mcols(reads)[[weight[1]]] else weight
   if (!(is.integer(w) || is.double(w)) || !(length(w) %in% c(1L, length(reads))) || anyNA(w)) return(NULL)
   ex <- unlist(grl, use.names = FALSE)
@@ -599,11 +634,15 @@ coverage_points_per_tiling <- function(grl, reads, weight) {
   q <- queryHits(hits); h <- subjectHits(hits)
   if (length(q) == 0) return(NULL)   # keep the genome path's type for empty input
   pos <- start(reads)[q]
-  idx <- ex_off[h] + ifelse(ex_strand[h] == 1L, pos - start(ex)[h], end(ex)[h] - pos) + 1L
+  off <- pos - start(ex)[h]
+  minus <- which(ex_strand[h] == 2L)
+  off[minus] <- end(ex)[h[minus]] - pos[minus]
+  idx <- ex_off[h] + off + 1L
   wq <- if (length(w) == 1L) w else w[q]
   flat <- coverage(IRanges(idx, width = 1L), width = as.integer(total), weight = wq)
   res <- relist(flat, PartitioningByWidth(as.integer(widthPerGroup(grl, FALSE))))
   names(res) <- names(grl)
+  mcols(res) <- mcols(grl)   # as coverageByTranscriptC
   res
 }
 
@@ -704,7 +743,7 @@ coverage_to_dt <- function(coverage, keep.names = TRUE,
 
     count[, genes := ORFik::groupings(coverage)]
     if (length(window_size) != 1) { # different size windows
-      count[, position := seq_len(.N), by = genes]
+      count[, position := sequence(lengths(coverage, use.names = FALSE))]
     } else { # all same size
       count[, position := rep.int(seq.int(window_size), length(coverage))]
     }
@@ -718,7 +757,10 @@ coverage_to_dt <- function(coverage, keep.names = TRUE,
     }
   }
   if (withFrames) {
-    count[, frame := (position - 1) %% 3]
+    # integer modulo is ~5x faster; same double values as (position - 1) %% 3
+    if (is.integer(count$position)) {
+      count[, frame := as.numeric((position - 1L) %% 3L)]
+    } else count[, frame := (position - 1) %% 3]
   }
   if (!is.null(fraction)) count[, fraction := fraction]
 
@@ -910,6 +952,12 @@ windowPerReadLength <- function(grl, tx = NULL, reads, pShifted = TRUE,
   all_lengths <- sort(unique(rWidth))
   if (!is.null(acceptedLengths))
     all_lengths <- all_lengths[all_lengths %in% acceptedLengths]
+  # Reads outside the windows add nothing: drop them once instead of scanning all reads per length
+  keep <- reads_overlapping_windows(reads, windows, weight)
+  if (!is.null(keep)) {
+    reads <- subset_reads_keep_attr(reads, keep)
+    rWidth <- rWidth[keep]
+  }
 
   dt <- data.table()
   for(l in all_lengths) {
@@ -925,6 +973,31 @@ windowPerReadLength <- function(grl, tx = NULL, reads, pShifted = TRUE,
   return(dt)
 }
 
+#' Which reads overlap any window (for per read length loops)
+#'
+#' NULL when the reads are not GRanges / GAlignments, when weight is a per-read vector
+#' (it would no longer line up) or when (almost) all reads overlap, so nothing is gained.
+#' Strand as in the coverage functions (ignored for "unstranded" RNA libraries).
+#' @return logical vector or NULL
+#' @keywords internal
+#' @noRd
+reads_overlapping_windows <- function(reads, windows, weight) {
+  if (!(is(reads, "GRanges") || is(reads, "GAlignments"))) return(NULL)
+  if (is.numeric(weight) && length(weight) != 1) return(NULL)
+  if (length(reads) == 0 || length(windows) == 0) return(NULL)
+  keep <- overlapsAny(reads, windows,
+                      ignore.strand = identical(attr(reads, "rna_strand"), "unstranded"))
+  if (sum(keep) > 0.9 * length(keep)) return(NULL)
+  keep
+}
+
+subset_reads_keep_attr <- function(reads, keep) {
+  rna_strand <- attr(reads, "rna_strand")
+  reads <- reads[keep]
+  if (!is.null(rna_strand)) attr(reads, "rna_strand") <- rna_strand
+  reads
+}
+
 empty_coverage_dt <- function(scoring) {
   if (is.null(scoring)) {
     dt <- data.table(count = integer(), genes = integer(), position = integer(), fraction = integer())
@@ -938,7 +1011,7 @@ grl_has_any_valid_lengths <- function(windows, windowSize) {
     warning("No object in GRangesList had valid width!")
     message(paste("First window should be:", windowSize, "it is:",
                   widthPerGroup(windows[1])))
-    print(grl[noHits][1])
+    print(windows[noHits][1])
     message("Maybe you forgot extendLeaders()?")
     return(FALSE)
   }

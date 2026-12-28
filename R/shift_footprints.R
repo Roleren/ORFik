@@ -67,8 +67,7 @@ shiftFootprints <- function(footprints, shifts, sort = TRUE) {
   shiftsAll <- -selected_shifts[match(lengthsAll,
                           selected_lengths)] + 1
 
-  shifted <- shift_narrow(footprints, shiftsAll)
-  shifted <- resize(GRanges(shifted), width = 1)
+  shifted <- shift_psites(footprints, shiftsAll)
   shifted$size <- lengthsAll
 
   shifted <- sortSeqlevels(shifted)
@@ -274,6 +273,7 @@ detectRibosomeShifts <- function(footprints, txdb, start = TRUE, stop = FALSE,
   }
 
   # find shifts
+  offset <- data.table() # filled by the start and / or stop codon analysis
   if (start) {
     rw <- windowPerReadLength(cds, tx, footprints, pShifted,
                               upstream = 30, downstream = 29,
@@ -326,10 +326,12 @@ detectRibosomeShifts <- function(footprints, txdb, start = TRUE, stop = FALSE,
                                                           info = unique(fraction),
                                                           verbose = verbose)),
                    by = fraction]
-    } else offset$offsets_stop <- rw[, .(changePointAnalysis(score, "stop",
-                                                             info = unique(fraction),
-                                                             verbose = verbose)),
-                                     by = fraction]$V1
+    } else {
+      # match by read length: a length can lack 3' UTR coverage (NA), and the order of the two tables can differ
+      stops <- rw[, .(offsets_stop = changePointAnalysis(score, "stop", info = unique(fraction),
+                                                         verbose = verbose)), by = fraction]
+      offset[, offsets_stop := stops$offsets_stop[match(fraction, stops$fraction)]]
+    }
   }
   if (nrow(offset) == 0) message("No offsets found, run with verbose = TRUE, to see why.")
   if (check.shifts && start && nrow(offset) > 0) {

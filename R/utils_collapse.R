@@ -76,10 +76,13 @@ convertToOneBasedRanges <- function(gr, method = "5prime",
   }
   # Convert to positions wanted
   if (!is(gr, "GRanges")) gr <- GRanges(gr)
-  if (method == "5prime") {
-    gr <- resize(gr, width = 1, fix = "start")
-  } else if(method == "3prime") {
-    gr <- resize(gr, width = 1, fix = "end")
+  if (method %in% c("5prime", "3prime")) {
+    # same as resize(gr, width = 1, fix = "start" / "end"), without its bound checks (a 1 nt range inside
+    # an existing range can not be out of bounds)
+    minus <- as.logical(strand(gr) == "-")
+    pos <- if (method == "5prime") start(gr) else end(gr)
+    pos[minus] <- if (method == "5prime") end(gr)[minus] else start(gr)[minus]
+    gr <- BiocGenerics:::replaceSlots(gr, ranges = IRanges(pos, width = 1L, names = names(gr)), check = FALSE)
   } else if(method %in% c("None", "none")) {
   } else if(method == "tileAll") {
     gr <- unlist(tile(gr, width = 1), use.names = FALSE)
@@ -803,10 +806,12 @@ setMethod("collapseDuplicatedReads", "GRanges",
       stop("addSizeColumn is TRUE, and no size column found!")
   }
 
-  dt <- data.table(seqnames = as.character(seqnames(x)),
+  # Integer codes of seqnames and strand (grouping on them is much faster than on character columns and gives
+  # the same groups in the same first-appearance order); the result is built directly from the codes.
+  dt <- data.table(seqnames = as.integer(seqnames(x)),
                    start = start(ranges(x)),
                    end = end(ranges(x)),
-                   strand = as.character(strand(x)))
+                   strand = as.integer(strand(x)))
 
   if (reuse.score.column & ("score" %in% colnames(mcols(x)))) { # reuse
     dt[, score := mcols(x)$score]
@@ -825,9 +830,22 @@ setMethod("collapseDuplicatedReads", "GRanges",
     }
   }
   if (!addScoreColumn) dt$score <- NULL
-  # TODO change makeGRangesFromDataFrame to internal fast function
-  return(makeGRangesFromDataFrame(dt, keep.extra.columns = TRUE, seqinfo = seqinfo(x)))
+  collapsed_codes_to_granges(dt, seqinfo(x))
 })
+
+# GRanges from a data.table with integer seqnames / strand codes (seqlevels of seqinfo, levels +, -, *),
+# start, end and extra columns (mcols, in column order); same result as makeGRangesFromDataFrame on the
+# decoded columns.
+collapsed_codes_to_granges <- function(dt, seqinfo) {
+  lv <- seqlevels(seqinfo)
+  gr <- GRanges(seqnames = Rle(factor(lv[dt$seqnames], levels = lv)),
+                ranges = IRanges(dt$start, dt$end),
+                strand = Rle(strand(c("+", "-", "*")[dt$strand])),
+                seqinfo = seqinfo)
+  extra <- setdiff(colnames(dt), c("seqnames", "start", "end", "strand"))
+  if (length(extra)) mcols(gr) <- S4Vectors::DataFrame(as.data.frame(dt[, extra, with = FALSE]))
+  gr
+}
 
 #' @inherit collapseDuplicatedReads
 #' @inheritParams convertToOneBasedRanges

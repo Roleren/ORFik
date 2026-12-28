@@ -203,6 +203,8 @@ sortPerGroup <- function(grl, ignore.strand = FALSE, quick.rev = FALSE){
   }
   if (!ignore.strand) {
     indicesPos <- strandBool(grl)
+    fast <- sortPerGroupFast(grl, indicesPos)
+    if (!is.null(fast)) return(fast)
 
     grl[indicesPos] <- gSort(grl[indicesPos])
     grl[!indicesPos] <- gSort(grl[!indicesPos], decreasing = TRUE,
@@ -210,6 +212,44 @@ sortPerGroup <- function(grl, ignore.strand = FALSE, quick.rev = FALSE){
     return(grl)
   }
   return(gSort(grl))
+}
+
+#' Strand aware sort of a GRangesList by reordering its ranges
+#'
+#' Same order as the gSort() path of sortPerGroup(): "+" groups by increasing
+#' start, "-" groups by decreasing end, ties kept in input order. Reorders the
+#' unlisted ranges in place instead of rebuilding the list through a
+#' data.table (~100x faster for a few genes, ~5x on a whole annotation).
+#' Returns NULL for inputs the rebuild path handles differently
+#' (empty groups, list level metadata, inner range names), so that callers
+#' fall back to it.
+#' @param grl a GRangesList
+#' @param indicesPos logical, strandBool(grl)
+#' @return a GRangesList or NULL
+#' @keywords internal
+#' @noRd
+sortPerGroupFast <- function(grl, indicesPos) {
+  if (!is(grl, "CompressedGRangesList")) return(NULL)
+  n <- lengths(grl, use.names = FALSE)
+  if (length(n) == 0L || any(n == 0L)) return(NULL)
+  if (ncol(mcols(grl)) > 0L) return(NULL)
+  ul <- grl@unlistData
+  if (!is.null(names(ul))) return(NULL)
+  mc <- names(mcols(ul))
+  if (any(c("group", "group_name", "grnames", "width") %in% mc)) return(NULL)
+  ord <- NULL
+  if (any(n > 1L)) {
+    grp <- rep.int(seq_along(n), n)
+    key <- ifelse(indicesPos[grp], start(ul), -end(ul))
+    ord <- order(grp, key, method = "radix")
+    if (!is.unsorted(ord)) ord <- NULL
+  }
+  if (!is.null(ord)) ul <- ul[ord]
+  # The rebuild path returns an up to date Seqinfo (old serialized objects,
+  # e.g. optimized region caches, store a "GenomeInfoDb" class attribute)
+  ul@seqinfo <- BiocGenerics::updateObject(ul@seqinfo)
+  grl@unlistData <- ul
+  return(grl)
 }
 
 #' Reverse minus strand
@@ -806,7 +846,10 @@ coverageByTranscriptFST <- function(grl, fst_index, columns = NULL) {
   tiles[, start_segment := pmax(start - i.start + 1, 1)]
   tiles[, end_segment := pmin(end - i.start + 1, i.end - i.start + 1)]
   tiles[, file := ifelse(strand == "+", file_forward, file_reverse)]
-  setorder(tiles, transcript_id, query_id, i.start, i.end)
+  # Pages within an exon in transcript direction: an exon on the minus strand
+  # that spans several pages starts with the last page (each slice is reversed)
+  tiles[, page_order := ifelse(strand == "-", -i.start, i.start)]
+  setorder(tiles, transcript_id, query_id, page_order, i.end)
   fst::threads_fst(5, reset_after_fork = FALSE)
   if (.fst_multi_range_available()) {
     results <- .coverage_fst_read_multirange(tiles, columns, length(grl))

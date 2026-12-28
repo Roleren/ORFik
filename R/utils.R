@@ -24,6 +24,19 @@ bedToGR <- function(x, skip.name = TRUE) {
   return(gr)
 }
 
+# Seqnames factor levels must equal the seqlevels of a given seqinfo (else
+# the object is invalid: seqlengths and chromosome codes do not match)
+.seqnames_match_seqinfo <- function(seqnames, seqinfo) {
+  levs <- seqlevels(seqinfo)
+  if (identical(levels(seqnames), levs)) return(seqnames)
+  used <- levels(seqnames)[tabulate(seqnames, nlevels(seqnames)) > 0L]
+  missing <- used[!(used %in% levs)]
+  if (length(missing))
+    stop("seqinfo is missing chromosomes of the ranges: ",
+         paste(head(missing, 5), collapse = ", "))
+  factor(as.character(seqnames), levels = levs)
+}
+
 #' Internal GRanges loader from fst data.frame
 #' @param df a data.frame/data.table with columns minimum 4 columns:
 #' seqnames, start, strand\cr
@@ -59,11 +72,12 @@ getGRanges <- function(df, keep.extra.columns = TRUE, seqinfo = NULL) {
   if (is.null(levels(df$seqnames))) {
     df[, seqnames := factor(seqnames, levels = unique(seqnames))]
   }
-  if (is.null(levels(df$strand))) {
-    df[, strand := factor(strand, levels = c("+", "-", "*"))]
+  if (!identical(levels(df$strand), c("+", "-", "*"))) {
+    df[, strand := factor(as.character(strand), levels = c("+", "-", "*"))]
   }
   if (!is.null(seqinfo)) {
     stopifnot(is(seqinfo, "Seqinfo"))
+    df[, seqnames := .seqnames_match_seqinfo(seqnames, seqinfo)]
   } else seqinfo <- Seqinfo(levels(df$seqnames))
 
   if (!is.null(df$NAMES)) df$NAMES <- NULL
@@ -127,19 +141,14 @@ getGAlignments <- function(df, seqinfo = NULL) {
   }
   if (!is.null(seqinfo)) {
     stopifnot(is(seqinfo, "Seqinfo"))
+    df[, seqnames := .seqnames_match_seqinfo(seqnames, seqinfo)]
   } else seqinfo <- Seqinfo(levels(df$seqnames))
 
   names <- df$NAMES
   if (!is.null(df$NAMES)) df$NAMES <- NULL
-  if (ncol(df) == 4){
-    mcols <- NULL
-  } else {
-    mcols <- df[,5:ncol(df)]
-    if (ncol(df) == 5) { # Hm... Is this safe ? What if a score is there ?
-      mcols <- data.frame(mcols)
-      names(mcols) <- names(df)[5]
-    }
-  }
+  # Meta columns by name (not position): any column order is allowed
+  extra <- setdiff(colnames(df), c("seqnames", "start", "cigar", "strand"))
+  mcols <- if (length(extra) == 0) NULL else df[, extra, with = FALSE]
   if (!is(df$strand, "factor") | !identical(levels(df$strand), c("+", "-", "*"))){
     df[, strand := factor(strand, levels = c("+", "-", "*"))]
   }
@@ -170,6 +179,7 @@ getGAlignmentsPairs <- function(df, strandMode = 0, seqinfo = NULL) {
   }
   if (!is.null(seqinfo)) {
     stopifnot(is(seqinfo, "Seqinfo"))
+    df$seqnames <- .seqnames_match_seqinfo(df$seqnames, seqinfo)
   } else seqinfo <- Seqinfo(levels(df$seqnames))
   names <- df$NAMES
   if (!is.null(df$NAMES)) df$NAMES <- NULL
@@ -179,15 +189,10 @@ getGAlignmentsPairs <- function(df, strandMode = 0, seqinfo = NULL) {
     df$isProperPair <- NULL
   } else isProperPair <- rep(TRUE, nrow(df))
 
-  if (ncol(df) == 6){
-    mcols <- NULL
-  } else {
-    mcols <- df[,7:ncol(df)]
-    if (ncol(df) == 7) { # Hm... Is this safe ? What if a score is there ?
-      mcols <- data.frame(mcols)
-      names(mcols) <- names(df)[7]
-    }
-  }
+  extra <- setdiff(colnames(df), c("seqnames", "start1", "start2", "cigar1",
+                                   "cigar2", "strand"))
+  mcols <- if (length(extra) == 0) NULL else
+    as.data.frame(df)[, extra, drop = FALSE]
   mcols <- S4Vectors:::normarg_mcols(mcols, "GRanges", nrow(df))
   # reverse strand for last
   levels = c("+", "-", "*")

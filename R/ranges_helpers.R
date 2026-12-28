@@ -395,6 +395,13 @@ txSeqsFromFa <- function(grl, faFile, is.sorted = FALSE,
       }
     }
   }
+  if (is.grl(grl) && !is.null(mcols(grl@unlistData)$exon_rank)) {
+    # Ranges are sorted per group above (or by the caller, is.sorted = TRUE),
+    # extractTranscriptSeqs() only validates "exon_rank" and stops on NA or
+    # non consecutive ranks, e.g. startCodons()/stopCodons() of codons split
+    # over two exons. The sequence does not depend on it.
+    mcols(grl@unlistData)$exon_rank <- NULL
+  }
   if (is(faFile, "DNAStringSet")) {
     seqs <- faFile[grl]
   } else {

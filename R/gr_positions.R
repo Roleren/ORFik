@@ -24,6 +24,10 @@ assignFirstExonsStartSite <- function(grl, newStarts, is.circular =
     }
   }
 
+  fast <- assignTerminalExonSite(grl, newStarts, posIndices, is.circular,
+                                 first = TRUE)
+  if (!is.null(fast)) return(fast)
+
   group <- NULL
   if (!is.null(grl@unlistData$group)) {
     group <- grl@unlistData$group
@@ -55,6 +59,60 @@ assignFirstExonsStartSite <- function(grl, newStarts, is.circular =
 }
 
 
+#' Fast path of assignFirstExonsStartSite() / assignLastExonsStopSite()
+#'
+#' Changes the 5' (first = TRUE) or 3' (first = FALSE) end of the first or
+#' last range per group directly in the unlisted ranges, instead of a
+#' data.table round trip and makeGRangesListFromDataFrame(). Gives the same
+#' object as the rebuild path, including its inner names (= group names).
+#' Returns NULL for inputs the rebuild path treats differently (empty groups,
+#' no group names, list level metadata, special meta column names), so that
+#' callers fall back to it.
+#' @param grl a sorted GRangesList
+#' @param new_sites integer, one new site per group
+#' @param posIndices logical, strandBool(grl)
+#' @param is.circular logical
+#' @param first logical, TRUE: first range per group (5' end), FALSE: last
+#' range per group (3' end).
+#' @return a GRangesList or NULL
+#' @keywords internal
+#' @noRd
+assignTerminalExonSite <- function(grl, new_sites, posIndices, is.circular,
+                                   first = TRUE) {
+  if (!is(grl, "CompressedGRangesList") || is.null(names(grl))) return(NULL)
+  n <- lengths(grl, use.names = FALSE)
+  if (length(n) == 0L || any(n == 0L) || anyNA(names(grl))) return(NULL)
+  if (ncol(mcols(grl)) > 0L) return(NULL)
+  ul <- grl@unlistData
+  mc <- names(mcols(ul))
+  reserved <- c("group", "group_name", "seqnames", "start", "end", "width",
+                "strand", "names", "element")
+  if (any(mc %in% reserved)) return(NULL)
+  new_sites <- as.integer(new_sites)
+  index <- if (first) start(grl@partitioning) else end(grl@partitioning)
+  starts <- start(ul)
+  ends <- end(ul)
+  # 5' end: start of "+" groups, end of "-" groups; 3' end: the reverse
+  change_start <- if (first) posIndices else !posIndices
+  starts[index[change_start]] <- new_sites[change_start]
+  new_ends <- new_sites[!change_start]
+  if (!is.circular && all(!is.na(seqlengths(grl)))) {
+    # Not circular: do not extend past the end of the chromosome
+    seqlengths.per <- seqlengths(grl)[seqnamesPerGroup(grl, FALSE)[!change_start]]
+    new_ends <- pmin(new_ends, seqlengths.per)
+  }
+  ends[index[!change_start]] <- new_ends
+  ul@ranges <- IRanges(starts, end = ends,
+                       names = rep.int(names(grl), n))
+  # The rebuild path returns an up to date Seqinfo (old serialized objects,
+  # e.g. optimized region caches, store a "GenomeInfoDb" class attribute)
+  ul@seqinfo <- BiocGenerics::updateObject(ul@seqinfo)
+  validObject(ul)
+  grl@unlistData <- ul
+  grl@metadata <- list() # as the rebuild path
+  return(grl)
+}
+
 #' Reassign the stop positions of the last exons per group
 #'
 #' Per group in GRangesList, assign the most downstream site.
@@ -81,6 +139,10 @@ assignLastExonsStopSite <- function(grl, newStops, is.circular =
       newStops <- pmax(newStops, 1)
     }
   }
+  fast <- assignTerminalExonSite(grl, newStops, posIndices, is.circular,
+                                 first = FALSE)
+  if (!is.null(fast)) return(fast)
+
   group <- NULL
   if (!is.null(grl@unlistData$group)) {
     group <- grl@unlistData$group
