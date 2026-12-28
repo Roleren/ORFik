@@ -29,7 +29,8 @@ detectRibosomeShifts(
   plausible.offsets = shift_plausible_offsets(),
   cds.frame = TRUE,
   frame.only = FALSE,
-  refine.reference = FALSE
+  refine.reference = FALSE,
+  method = c("legacy", "register")
 )
 }
 \arguments{
@@ -139,10 +140,18 @@ read length against the 3 most abundant lengths by cross-correlating their P-sit
 bodies (\code{\link{shift_refine_by_reference}}): finds offsets outside the footprint geometry
 range, e.g. 3'-anchored 20-22 nt fragments whose P-site is 3-5 nt from the 5' end. The decisions
 are attached as attribute "shift_refine".}
+\item{method}{\code{"legacy"} (default) or \code{"register"}. The latter requires
+score-weighted CDS-body periodicity and agreeing single-nucleotide start and stop
+peaks across multiple loci. It always uses both anchors and is intended for
+libraries with a start-codon initiation peak and a last-sense-codon P-site peak
+at termination. See Details.}
 }
 \value{
 a data.table with lengths of footprints and their predicted
-coresponding offsets
+corresponding offsets. For \code{method = "register"}, the
+\code{"shift_register"} attribute contains diagnostics for every observed
+accepted read length, including confidence, anchor offsets and a reason
+for each undecidable call.
 }
 \description{
 Utilizes periodicity measurement (Fourier transform), and change point
@@ -165,6 +174,30 @@ For how the changepoint analysis works, see: \code{\link{changePointAnalysis}}\c
 NOTE: It will remove softclips from valid width, the CIGAR 3S30M is qwidth
 33, but will remove 3S so final read width is 30 in ORFik. This is standard
 for ribo-seq.
+
+Register detection respects the transcript selection, \code{tx},
+\code{accepted.lengths} and \code{min_reads}. It uses all selected loci with
+an in-frame CDS and at least 20 bases upstream of the start in the supplied
+transcripts. The legacy peak, FFT, plotting and shift-check arguments do
+not tune this method. Candidate offsets are -18 through -6, require at least
+six remaining read bases, and match the dominant 5' phase between CDS
+positions 18 (inclusive) and CDS width minus 30 (exclusive), zero-based.
+A candidate at offset \eqn{o} predicts a TIS peak at \eqn{o} and uses the
+stronger TTS peak at \eqn{o - 3} or \eqn{o - 2}, relative to the first base
+of each codon. The downstream TTS position can support the same CDS phase.
+
+Register confidence is the minimum ratio to the reference thresholds and
+must reach 0.65. Each length must also meet \code{min_reads} independently.
+The CDS-body reference values are 200 reads, a dominant frame share of 0.55,
+a 1.5-fold frame margin, and three supporting loci representing at least
+half the loci with body reads. Each anchor is compared with five reads,
+three loci, at most half the peak from one locus, 2.5 times the mean of its
+two neighbors on either side, and 1.25 times the same-phase runner-up. The TIS
+peak is also compared with 1.25 times the median at same-phase TIS positions
++15 to +30. Peak ratios use a denominator floor of one read. Both anchors
+must have unique same-phase winners, identify the same offset and beat the
+other phases. Evidence is scored per read length. No offset is returned for
+undecidable lengths.
 }
 \examples{
 ## Basic run

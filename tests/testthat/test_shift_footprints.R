@@ -12,6 +12,8 @@ footprints <- GenomicAlignments::readGAlignments(
 test_that("ribosome shifting works as intended", {
 
   shifts <- detectRibosomeShifts(footprints, txdb)
+  expect_identical(serialize(shifts, NULL),
+                   serialize(detectRibosomeShifts(footprints, txdb, method = "legacy"), NULL))
   expect_is(shifts, "data.frame")
   expect_equal(shifts$fraction, c(28, 29, 30))
   expect_equal(shifts$offsets_start, c(-11, -12, -13))
