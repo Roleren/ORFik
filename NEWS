@@ -1,3 +1,88 @@
+ORFik 1.29.53
+=============
+
+    o Merge of the branches reviewed on 2026-12-28: fix/review-20261226,
+      fix/annotation-dropout-20261226, feat/fst-count-tables-20261226 (the
+      1.29.44 - 1.29.52 entries below) and feat/pshift-reference-refine. The
+      version numbers of the branches overlapped, so the merged package is
+      1.29.53.
+
+    o loadTxdb() / makeTxdbFromGenome(): repair GFF/GTF rows that
+      txdbmaker::makeTxDbFromGRanges() silently drops, with the new argument
+      repair_annotation = TRUE (R/txdb_repair.R). It moves CDS rows parented
+      by the gene onto the gene's single mRNA, drops duplicate exon rows,
+      merges overlapping / abutting CDS segments of programmed-frameshift
+      transcripts, adds exon rows for GTF CDS-only transcripts with a +1 gap,
+      and splits trans-spliced transcripts into one transcript per cis part
+      (<tx>_ts1, <tx>_ts2). An annotation without such rows gives an
+      identical TxDb (human, mouse and yeast are unchanged); staging over 31
+      references recovered 11,425 coding genes with no transcript lost and no
+      CDS of an existing transcript changed. repair_annotation = FALSE keeps
+      the old behaviour, and an old Bioconductor without the txdbmaker
+      internals falls back to makeTxDbFromGFF without repair.
+
+    o Review 2026-12-26 (25 commits): bug fixes in the pipeline / RiboCrypt
+      hot paths.
+      - coverageByTranscriptFST(): a minus-strand exon spanning two fst
+        coverage pages came back as rev(part 1) + rev(part 2) instead of
+        rev(exon), so its coverage was wrong (39 human mRNAs at 2 Mb pages).
+      - scaledWindowPositions(drop.zero.dt = TRUE): each bin averaged only
+        the covered positions, so the default metaplots of transcriptWindow()
+        / ORFikQC() were too high (median 4x on a human library). The output
+        now equals drop.zero.dt = FALSE exactly. Stored QC plots differ after
+        a re-run.
+      - scaledWindowPositions(): a vector scaleTo capped other genes' rows.
+      - txSeqsFromFa(): no longer fails on NA / non-consecutive exon_rank, so
+        txSeqsFromFa(startCodons(cds)) works for codons split over exons.
+      - detectRibosomeShifts(): start = FALSE with stop = TRUE no longer
+        fails, and stop offsets are matched by read length instead of by row
+        position.
+      - filepath(type = "pshifted"): the suffix search stops at the first
+        hit, so an unsuffixed pshifted file is no longer skipped for the
+        unshifted one.
+      - export.ofst() / getGRanges(): strand factors with another level
+        order are no longer relabelled (strands were swapped).
+      - makeSummarizedExperimentFromBam(): one library without the weight
+        column switched weights off for all later libraries.
+      - countTable_regions(): the weight argument was never passed on.
+      - getGAlignments() / getGAlignmentsPairs(): meta columns are taken by
+        name, not by position.
+      - import.ofst(seqinfo =): seqnames levels follow the given seqinfo.
+      - windowPerReadLength(): windows that are all too short warn instead of
+        failing with "object 'grl' not found".
+      - read.experiment(): an all-empty reverse column is read as empty, not
+        as NA.
+      - fimport(): data.table forward/reverse input no longer errors.
+      - shiftFootprints(): GRanges reads without a cigar are supported
+        (P-sites placed arithmetically).
+      - Speedups with identical output: filepath() (6.7 -> 0.6 s on 6,827
+        libraries), coveragePerTiling() (1.5-3x, data.table and RleList),
+        windowPerReadLength(), convertToOneBasedRanges() /
+        collapseDuplicatedReads() (1.5x), shiftFootprints() (2x),
+        sortPerGroup(), extendLeaders() / extendTrailers(),
+        startSites() / stopSites() / startCodons() / stopCodons()
+        (10x per gene), assignFirstExonsStartSite() /
+        assignLastExonsStopSite().
+
+=============
+
+    o shift_refine_by_reference() (new, exported) and the opt-in argument
+      refine.reference = FALSE of detectRibosomeShifts() and
+      shiftFootprintsByExperiment(): refine the P-site offset of each read
+      length by cross-correlating its candidate P-sites with the P-sites of
+      the 3 most abundant (reference) lengths over the CDS bodies of the
+      best covered transcripts (candidates -20..-1). The detector and its
+      check only consider offsets inside the footprint geometry range
+      (-15..-9) and choose them from start / stop codon peaks; 20-22 nt
+      reads that are 3'-anchored fragments (P-site 3-5 nt from the 5' end,
+      no initiation peak) therefore kept the typical -12 and landed 2-3
+      codons downstream of every elongating ribosome. A length is changed
+      only when the new register wins clearly (>= 1.5x the current offset
+      and the best candidate outside +-1 nt, >= 2x the median); mixtures of
+      two registers are kept. action = "drop" removes contradicted lengths
+      instead. Decisions: attribute "shift_refine" and
+      out.dir/shift_refine.csv. Defaults unchanged.
+
 ORFik 1.29.52
 =============
 
