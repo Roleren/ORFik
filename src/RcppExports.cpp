@@ -263,6 +263,28 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// ctfst_flock_acquire
+Rcpp::List ctfst_flock_acquire(std::string path);
+RcppExport SEXP _ORFik_ctfst_flock_acquire(SEXP pathSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string >::type path(pathSEXP);
+    rcpp_result_gen = Rcpp::wrap(ctfst_flock_acquire(path));
+    return rcpp_result_gen;
+END_RCPP
+}
+// ctfst_flock_release
+int ctfst_flock_release(int fd);
+RcppExport SEXP _ORFik_ctfst_flock_release(SEXP fdSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< int >::type fd(fdSEXP);
+    rcpp_result_gen = Rcpp::wrap(ctfst_flock_release(fd));
+    return rcpp_result_gen;
+END_RCPP
+}
 // orfs_as_IRanges
 S4 orfs_as_IRanges(std::string& main_string, const std::string s, const std::string e, int minimumLength);
 RcppExport SEXP _ORFik_orfs_as_IRanges(SEXP main_stringSEXP, SEXP sSEXP, SEXP eSEXP, SEXP minimumLengthSEXP) {
@@ -748,6 +770,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_ORFik_dwell_terms_eval_cpp", (DL_FUNC) &_ORFik_dwell_terms_eval_cpp, 11},
     {"_ORFik_dwell_terms_level_counts_cpp", (DL_FUNC) &_ORFik_dwell_terms_level_counts_cpp, 6},
     {"_ORFik_dwell_eta_rows_cpp", (DL_FUNC) &_ORFik_dwell_eta_rows_cpp, 12},
+    {"_ORFik_ctfst_flock_acquire", (DL_FUNC) &_ORFik_ctfst_flock_acquire, 1},
+    {"_ORFik_ctfst_flock_release", (DL_FUNC) &_ORFik_ctfst_flock_release, 1},
     {"_ORFik_orfs_as_IRanges", (DL_FUNC) &_ORFik_orfs_as_IRanges, 4},
     {"_ORFik_orfs_as_List", (DL_FUNC) &_ORFik_orfs_as_List, 4},
     {"_ORFik_findORFs_fasta", (DL_FUNC) &_ORFik_findORFs_fasta, 5},

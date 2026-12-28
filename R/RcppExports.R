@@ -57,6 +57,14 @@ dwell_eta_rows_cpp <- function(sidx, orf, cnum, n, main_off, main_val, pair_o1, 
     .Call('_ORFik_dwell_eta_rows_cpp', PACKAGE = 'ORFik', sidx, orf, cnum, n, main_off, main_val, pair_o1, pair_o2, pair_M, aai, A, motifs)
 }
 
+ctfst_flock_acquire <- function(path) {
+    .Call('_ORFik_ctfst_flock_acquire', PACKAGE = 'ORFik', path)
+}
+
+ctfst_flock_release <- function(fd) {
+    .Call('_ORFik_ctfst_flock_release', PACKAGE = 'ORFik', fd)
+}
+
 orfs_as_IRanges <- function(main_string, s, e, minimumLength) {
     .Call('_ORFik_orfs_as_IRanges', PACKAGE = 'ORFik', main_string, s, e, minimumLength)
 }
