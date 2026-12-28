@@ -7,7 +7,7 @@
 countTable_fst_verify(
   path,
   region = "mrna",
-  integrity = c("full", "fingerprint", "size"),
+  integrity = c("full", "partial", "fingerprint", "size"),
   allow_stale = TRUE,
   error = TRUE
 )
@@ -18,7 +18,9 @@ one, or an ORFik \code{\link{experiment}}}
 
 \item{region}{character(1), default "mrna"}
 
-\item{integrity}{"full" (default, md5 of every whole file), "fingerprint" or "size"}
+\item{integrity}{"full" (default, md5 of every whole file), "partial" (md5 of the first
+256 KiB and the last 64 KiB of each file, "fingerprint" is the same thing) or "size". The
+message and the returned table say how many bytes were really hashed (\code{checked_bytes}).}
 
 \item{allow_stale}{logical, default FALSE: a table whose source count table changed after it
 was written (a rebuild that failed left the old files in place) is an error; TRUE warns instead}
@@ -35,7 +37,8 @@ recorded when the table was written, plus the manifest itself (region, dimension
 and the size and mtime of the count table it was built from). \code{integrity = "full"} hashes
 every file whole, which is what to run before a table is published or copied;
 \code{\link{countTable_fst}} verifies the files it opens with the cheaper "fingerprint" (md5 of
-the first and last blocks of the file).
+the first 256 KiB and the last 64 KiB of the file, which leaves the middle of a large file
+unchecked).
 }
 \examples{
 m <- matrix(1:6, nrow = 3, dimnames = list(paste0("tx", 1:3), c("a", "b")))
@@ -50,6 +53,7 @@ Other countTable:
 \code{\link{countTable_fst_append}()},
 \code{\link{countTable_fst_dir}()},
 \code{\link{countTable_fst_index}()},
+\code{\link{countTable_fst_recover}()},
 \code{\link{countTable_fst_regions}()},
 \code{\link{countTable_fst_write}()},
 \code{\link{countTable_regions}()}

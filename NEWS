@@ -1,3 +1,57 @@
+ORFik 1.29.47
+=============
+
+    o countTable_fst(): the three blocking findings of the third review
+      - countTable_fst_append() now verifies every file of the existing
+        table against its manifest BEFORE it appends (verify = "full" by
+        default, md5 of every whole file, measured and reported). An
+        append rewrites both layouts and records their new md5, so an
+        append onto a table whose files no longer match its manifest used
+        to replace the evidence of the corruption with a manifest that
+        certified it: a table that failed countTable_fst_verify() passed
+        4/4 after one append. The verification runs on the copy the append
+        writes into, so nothing can change in between. A table written
+        before file digests were recorded cannot be verified and is
+        refused (rebuild it, or pass verify = "none", which warns).
+      - integrity levels are "size", "partial" (the old "fingerprint":
+        md5 of the first 256 KiB and the last 64 KiB, which leaves the
+        middle of a large file unchecked - 98.3% of a 19 MB gene chunk)
+        and "full" (md5 of every whole file that is opened). "full" now
+        covers the two index files as well: before, a libraries.fst
+        replaced by another of the same size was read without an error
+        even at "full", and returned the counts of another library.
+        countTable_fst_verify() reports how many bytes each level hashed.
+      - recovery of an interrupted swap is serialised against publication
+        and never done by a reader. A reader of a table in that state
+        reads the pending generation where it lies and changes nothing;
+        the new countTable_fst_recover() (and any writer) finishes the
+        swap under the region's writer lock, re-reading the marker after
+        taking it. Before, two readers and a writer could interleave so
+        that a reader's rename put generation 11 back over the 21 a
+        writer had published.
+      - the writer lock is now a real OS lock: an exclusive flock(2) on
+        <dir>/.<region>.wlock, held for the whole critical section
+        (src/ctfst_flock.cpp). The kernel releases it when the writer
+        dies, so there is no stale lock to take over, no age limit on a
+        live writer and no pid inspection (a pid is reused and means
+        nothing in another container). Before, a live owner was displaced
+        once its lock looked an hour old, and two processes that both saw
+        one stale lock could both acquire it. A file system without
+        flock(2) falls back to an atomic lock directory that is never
+        taken over.
+      - library keys are normalised: " ", "X " and the words that stand
+        for a missing value ("NA", "NaN", "NULL", "N/A", "none") are not
+        identifiers, an append whose Run differs from an existing one only
+        in case or in padding is refused, and so is one whose column label
+        is another library's Run (it would shadow that Run and make the
+        library unreadable by name).
+      - hidden build directories left by a killed writer are pruned
+        (list.files() did not see them), a generation or directory an
+        unfinished swap still needs is never pruned, and a region entry
+        that resolves outside its own generation store, or to a generation
+        its manifest does not name, is an error instead of another table's
+        counts.
+
 ORFik 1.29.46
 =============
 

@@ -10,7 +10,8 @@ countTable_fst_append(
   x,
   compress = NULL,
   validate = TRUE,
-  keep_generations = 2L
+  keep_generations = 2L,
+  verify = c("full", "partial", "size", "none")
 )
 }
 \arguments{
@@ -29,6 +30,15 @@ compare them with the values given, before the new generation is published}
 \item{keep_generations}{integer, default 2: how many generations of the region to keep (the
 current one and, by default, the one before it, which readers that started before the swap are
 still reading). 1 removes the old generation as soon as the new one is published.}
+
+\item{verify}{how the files of the existing table are verified before anything is appended to
+them: "full" (default, md5 of every whole file), "partial", "size" or "none". This has to
+happen before, not after: an append rewrites every file of both layouts and records their new
+md5 in the new manifest, so an append onto a table whose files no longer match its manifest
+would replace the evidence of the corruption with a manifest that certifies it. The cost is one
+md5 pass over the region (~0.1 s for a 55 MB yeast region, ~2-4 s for a 2 GB human region: the
+message says the measured time). "none" is refused silently only in the sense that it warns;
+a table written before file digests were recorded cannot be verified at all and is refused.}
 }
 \value{
 invisibly the updated manifest
@@ -45,7 +55,8 @@ appended there, read back and compared with the input, and the generation is the
 with a single rename (see \code{\link{countTable_fst_write}}). An interrupted or failed append
 leaves the old generation in place, unchanged and readable (fst writes the header after the
 data, so appending in place can leave a torn file). One writer works on a region at a time
-(a lock directory whose owner is checked, so a killed writer does not block the next one).
+(an exclusive \code{flock(2)} on \code{<dir>/.<region>.wlock}, released by the kernel when a
+writer dies).
 
 Libraries that the table already has are refused: appending the same library twice would
 duplicate a column. The identifier is the Run when either side has a Run column, else the
@@ -68,6 +79,7 @@ Other countTable:
 \code{\link{countTable_fst}()},
 \code{\link{countTable_fst_dir}()},
 \code{\link{countTable_fst_index}()},
+\code{\link{countTable_fst_recover}()},
 \code{\link{countTable_fst_regions}()},
 \code{\link{countTable_fst_verify}()},
 \code{\link{countTable_fst_write}()},

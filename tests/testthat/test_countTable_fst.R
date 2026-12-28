@@ -83,8 +83,10 @@ test_that("rewrites replace the region atomically and the index cache follows", 
   Sys.sleep(0.05)
   countTable_fst_write(m2, dir, "cds")
   expect_identical(countTable_fst(dir, "cds"), m2)
-  # nothing left behind at the top level but the region entry and the generation store
-  expect_identical(sort(list.files(dir, all.files = TRUE, no.. = TRUE)), c(".ctfst_gen", "cds"))
+  # nothing left behind at the top level but the region entry, the generation store and the
+  # (empty) lock file, which is never removed (see .ctfst_lock)
+  expect_identical(sort(list.files(dir, all.files = TRUE, no.. = TRUE)),
+                   c(".cds.wlock", ".ctfst_gen", "cds"))
   expect_error(countTable_fst(dir, "mrna"), "No fst count table")
 })
 
@@ -203,7 +205,8 @@ test_that("appends are atomic, refuse libraries the table has, and a torn file i
   expect_error(countTable_fst_append(dir, "mrna", x$se[, 5, drop = FALSE]), "already has")
   expect_identical(countTable_fst(dir, "mrna"), x$m)
   expect_equal(countTable_fst_index(dir, "mrna", "manifest")$n_libraries, 5L)
-  expect_identical(sort(list.files(dir, all.files = TRUE, no.. = TRUE)), c(".ctfst_gen", "mrna"))
+  expect_identical(sort(list.files(dir, all.files = TRUE, no.. = TRUE)),
+                   c(".ctfst_gen", ".mrna.wlock", "mrna"))
   # the same library twice within one append
   dup <- x$se[, c(1, 1)]
   dir2 <- tempfile("ctfst")
@@ -325,7 +328,7 @@ test_that("an append is refused unless the library key is complete and unique on
   # an empty Run is as bad as NA
   empty <- x$se[, 4:5]
   SummarizedExperiment::colData(empty)$Run <- c("SRR900", "")
-  expect_error(countTable_fst_append(dir, "mrna", empty), "no Run \\(row\\(s\\) 2\\)")
+  expect_error(countTable_fst_append(dir, "mrna", empty), "no usable Run \\(row\\(s\\) 2\\)")
   # a Run repeated inside one append
   dup <- x$se[, 4:5]
   SummarizedExperiment::colData(dup)$Run <- c("SRR999", "SRR999")
@@ -339,7 +342,7 @@ test_that("an append is refused unless the library key is complete and unique on
   dir2 <- tempfile("ctfst")
   expect_warning(countTable_fst_write(bad_se, dir2, "mrna"), "not a unique library key")
   expect_error(countTable_fst_append(dir2, "mrna", x$se[, 4, drop = FALSE]),
-               "libraries of the table have no Run")
+               "libraries of the table have no usable Run")
   # the good append still goes through and the Run key stays total
   countTable_fst_append(dir, "mrna", x$se[, 4:5])
   expect_identical(countTable_fst(dir, "mrna"), x$m)
@@ -406,9 +409,17 @@ test_that("generations are published with one rename and an interrupted swap is 
   options(old)
   expect_false(file.exists(file.path(p2, "mrna")))
   expect_true(file.exists(file.path(p2, ".mrna.swap.rds")))
-  expect_identical(countTable_fst(p2, "mrna"), x$m[, 1:2])
+  # a reader reads the pending generation where it lies and changes NOTHING (recovery renames the
+  # region entry, and a reader's rename can roll a newer published generation back)
+  expect_message(expect_identical(countTable_fst(p2, "mrna"), x$m[, 1:2]),
+                 "interrupted swap was not finished")
+  expect_true(file.exists(file.path(p2, ".mrna.swap.rds")))
+  expect_false(file.exists(file.path(p2, "mrna")))
+  expect_true(countTable_fst_recover(p2, "mrna"))
   expect_false(file.exists(file.path(p2, ".mrna.swap.rds")))
   expect_true(nzchar(Sys.readlink(file.path(p2, "mrna"))))
+  expect_identical(countTable_fst(p2, "mrna"), x$m[, 1:2])
+  expect_false(countTable_fst_recover(p2, "mrna"))   # nothing left to do
 
   # the same death, but the new generation is not whole: the reader rolls the swap back
   p3 <- as_plain(dir, Sys.readlink(region))
@@ -416,8 +427,11 @@ test_that("generations are published with one rename and an interrupted swap is 
   expect_error(countTable_fst_write(x$se[, 1:2], p3, "mrna", gene_ids = x$genes), "killed at moved")
   options(old)
   unlink(file.path(p3, readRDS(file.path(p3, ".mrna.swap.rds"))$generation, "manifest.rds"))
-  expect_identical(countTable_fst(p3, "mrna"), x$m)
+  expect_message(expect_identical(countTable_fst(p3, "mrna"), x$m), "interrupted swap")
+  expect_true(file.exists(file.path(p3, ".mrna.swap.rds")))
+  expect_true(countTable_fst_recover(p3, "mrna"))
   expect_false(file.exists(file.path(p3, ".mrna.swap.rds")))
+  expect_identical(countTable_fst(p3, "mrna"), x$m)
 
   # a death before the marker is written leaves the old table in place, untouched
   p4 <- as_plain(dir, Sys.readlink(region))
@@ -468,22 +482,256 @@ test_that("a file replaced by another of the same size is an error, not counts o
   expect_error(countTable_fst_verify(dir2, "cds"), "before file digests were recorded")
 })
 
-test_that("the writer lock is crash-safe: a dead owner's lock is taken over", {
+test_that("the writer lock is one flock(2) on a file, with nothing stale to take over", {
   x <- ct_toy()
   dir <- tempfile("ctfst")
   countTable_fst_write(x$m, dir, "mrna")
-  lock <- file.path(dir, ".mrna.lock")
-  dir.create(lock)
-  # a pid that cannot be running (above pid_max): the owner is gone
-  saveRDS(list(pid = 4194305L, host = Sys.info()[["nodename"]], op = "append", at = "earlier"),
-          file.path(lock, "owner.rds"))
-  expect_warning(countTable_fst_write(x$m[, 1:2], dir, "mrna"), "stale fst count table lock")
-  expect_identical(countTable_fst(dir, "mrna"), x$m[, 1:2])
-  expect_false(dir.exists(lock))
-  # a live owner blocks and is named
+  lock <- file.path(dir, ".mrna.wlock")
+  expect_true(file.exists(lock)); expect_false(dir.exists(lock))
+  # a live owner blocks and is named, and no age makes it stale (the kernel owns that question)
   held <- ORFik:::.ctfst_lock(dir, "mrna", op = "append")
-  expect_true(dir.exists(lock))
+  expect_identical(held$mode, "flock")
+  expect_error(ORFik:::.ctfst_lock(dir, "mrna", timeout = 1), "Another process is writing")
+  Sys.setFileTime(lock, Sys.time() - 7200)
   expect_error(ORFik:::.ctfst_lock(dir, "mrna", timeout = 1), "Another process is writing")
   expect_true(ORFik:::.ctfst_unlock(held))
-  expect_false(dir.exists(lock))
+  # the lock file stays behind and is not a lock: the next writer just takes it
+  expect_true(file.exists(lock))
+  again <- ORFik:::.ctfst_lock(dir, "mrna")
+  expect_identical(again$mode, "flock")
+  expect_true(ORFik:::.ctfst_unlock(again))
+  countTable_fst_write(x$m[, 1:2], dir, "mrna")
+  expect_identical(countTable_fst(dir, "mrna"), x$m[, 1:2])
+})
+
+# --- round 3: append certifies nothing it has not verified, recovery and locking --------------
+
+# The package source, so a child process can load exactly this code (not the installed ORFik)
+ct_pkg_dir <- function() {
+  for (p in c(file.path(getwd(), "..", ".."), getwd(), file.path(getwd(), ".."))) {
+    d <- file.path(p, "DESCRIPTION")
+    if (file.exists(d) && any(grepl("^Package:\\s*ORFik\\s*$", readLines(d, warn = FALSE))))
+      return(normalizePath(p))
+  }
+  NULL
+}
+
+ct_run_child <- function(lines, args = character()) {
+  f <- tempfile(fileext = ".R"); writeLines(lines, f)
+  out <- tempfile(fileext = ".log")
+  system2("Rscript", c(shQuote(f), args), stdout = out, stderr = out, wait = FALSE)
+  list(out = out, script = f)
+}
+
+ct_wait_file <- function(path, timeout = 90) {
+  t0 <- Sys.time()
+  while (!file.exists(path)) {
+    if (as.numeric(difftime(Sys.time(), t0, units = "secs")) > timeout) return(FALSE)
+    Sys.sleep(0.1)
+  }
+  TRUE
+}
+
+ct_plain_copy <- function(region_dir) {
+  p <- tempfile("ctfst"); dir.create(p)
+  stopifnot(system2("cp", c("-RL", shQuote(region_dir), shQuote(p))) == 0L)
+  p
+}
+
+test_that("an append onto a table that fails verification is refused, never certified", {
+  x <- ct_toy()
+  dir <- tempfile("ctfst"); dir2 <- tempfile("ctfst")
+  countTable_fst_write(x$se, dir, "mrna", gene_ids = x$genes, compress = 0)
+  countTable_fst_write(x$se[, 5:1], dir2, "mrna", gene_ids = x$genes, compress = 0)
+  rel <- file.path("by_gene", "part00001.fst")
+  src <- file.path(dir2, Sys.readlink(file.path(dir2, "mrna")), rel)
+  dst <- file.path(dir, Sys.readlink(file.path(dir, "mrna")), rel)
+  expect_identical(file.size(src), file.size(dst))
+  expect_true(file.copy(src, dst, overwrite = TRUE, copy.date = TRUE))
+  expect_error(countTable_fst_verify(dir, "mrna"), "do not match its manifest")
+  new_lib <- x$se[, 1, drop = FALSE]
+  SummarizedExperiment::colData(new_lib)$Run <- "SRR999"
+  # before the fix this append succeeded and its new manifest certified the swapped file
+  expect_error(countTable_fst_append(dir, "mrna", new_lib), "does not match its manifest")
+  expect_error(countTable_fst_append(dir, "mrna", new_lib), "no libraries may be appended")
+  expect_equal(countTable_fst_index(dir, "mrna", "manifest")$n_libraries, 5L)
+  expect_error(countTable_fst_verify(dir, "mrna"), "do not match its manifest")
+  # the weaker levels do not hide it either (size is the one that cannot see it, by definition)
+  expect_error(countTable_fst_append(dir, "mrna", new_lib, verify = "partial"), "does not match")
+  # verify = "none" is the only way through, and it warns that nothing was checked
+  expect_warning(countTable_fst_append(dir, "mrna", new_lib, verify = "none"), "NOT verified")
+  # a healthy table appends as before, and the manifest records what was verified
+  countTable_fst_append(dir2, "mrna", new_lib)
+  man <- countTable_fst_index(dir2, "mrna", "manifest")
+  expect_equal(man$n_libraries, 6L)
+  expect_identical(man$integrity_checked$level, "full")
+  expect_true(all(countTable_fst_verify(dir2, "mrna")$content_ok))
+  # a table without digests cannot be verified, so it cannot be appended to either
+  gen <- file.path(dir2, Sys.readlink(file.path(dir2, "mrna")))
+  mf <- readRDS(file.path(gen, "manifest.rds")); mf$files$md5 <- NULL; mf$files$fp <- NULL
+  saveRDS(mf, file.path(gen, "manifest.rds"))
+  new_lib2 <- x$se[, 2, drop = FALSE]
+  SummarizedExperiment::colData(new_lib2)$Run <- "SRR998"
+  expect_error(countTable_fst_append(dir2, "mrna", new_lib2), "before file digests were recorded")
+})
+
+test_that("integrity = 'full' covers the index files, and 'partial' says what it left out", {
+  n <- 20000L
+  mm <- matrix(rep(seq_len(n), each = 4L), 4L, n,
+               dimnames = list(sprintf("tx%02d", 1:4), sprintf("R%06d", seq_len(n))))
+  se <- SummarizedExperiment::SummarizedExperiment(assays = list(counts = mm),
+          colData = S4Vectors::DataFrame(Run = colnames(mm)))
+  a <- tempfile("ctfst"); b <- tempfile("ctfst")
+  countTable_fst_write(se, a, "mrna", compress = 0, validate = FALSE)
+  countTable_fst_write(se, b, "mrna", compress = 0, validate = FALSE)
+  ga <- file.path(a, Sys.readlink(file.path(a, "mrna")), "libraries.fst")
+  # the fst names of two libraries swapped: the same strings, so the same file size, and the
+  # difference lies well past the first 256 KiB
+  swapped <- tempfile(fileext = ".fst")
+  la <- fst::read_fst(ga, as.data.table = TRUE)
+  f2 <- la$fst_name; f2[15000:15001] <- f2[15001:15000]
+  la[, fst_name := f2]; fst::write_fst(la, swapped, compress = 0)
+  expect_identical(file.size(ga), file.size(swapped))
+  expect_gt(file.size(ga), sum(ORFik:::.CTFST_FP))
+  # the partial level literally cannot tell them apart
+  expect_identical(ORFik:::.ctfst_fingerprint(ga), ORFik:::.ctfst_fingerprint(swapped))
+  expect_false(identical(unname(tools::md5sum(ga)), unname(tools::md5sum(swapped))))
+  expect_true(file.copy(swapped, ga, overwrite = TRUE, copy.date = TRUE))
+  # with "size" the read silently returns the counts of library 15001 (the old behaviour)
+  expect_equal(unname(countTable_fst(a, "mrna", libraries = 15000L, integrity = "size")[1, 1]), 15001)
+  # "full" catches it, also when a weaker read already cached the index
+  expect_error(countTable_fst(a, "mrna", libraries = 15000L, integrity = "full"), "holds other data")
+  expect_error(countTable_fst(a, "mrna", libraries = 15000L, integrity = "full"), "holds other data")
+  expect_error(countTable_fst_verify(a, "mrna"), "do not match its manifest")
+  # and the report says how much each level hashed
+  vp <- countTable_fst_verify(b, "mrna", integrity = "partial", error = FALSE)
+  vf <- countTable_fst_verify(b, "mrna", integrity = "full", error = FALSE)
+  expect_true(all(vp$checked_bytes <= vp$size))
+  expect_true(any(vp$checked_bytes < vp$size))
+  expect_equal(vf$checked_bytes, vf$size)
+  expect_equal(countTable_fst_verify(b, "mrna", integrity = "size", error = FALSE)$checked_bytes,
+               rep(0, nrow(vf)))
+})
+
+test_that("a reader never recovers, and a recovery cannot roll back a published write", {
+  pkg <- ct_pkg_dir()
+  skip_if(is.null(pkg), "package source not found")
+  x <- ct_toy()
+  dir <- tempfile("ctfst")
+  countTable_fst_write(x$m, dir, "mrna", gene_ids = x$genes)
+  p <- ct_plain_copy(file.path(dir, "mrna"))
+  old <- options(ORFik.ctfst_hook = function(s) if (identical(s, "moved")) stop("killed at ", s))
+  expect_error(countTable_fst_write(x$m[, 1:2], p, "mrna", gene_ids = x$genes), "killed at moved")
+  options(old)
+  expect_false(file.exists(file.path(p, "mrna")))
+  ready <- tempfile()
+  # a child pauses inside its recovery, holding the writer lock, while THIS process publishes
+  child <- ct_run_child(c(
+    "a <- commandArgs(TRUE)",
+    "suppressMessages(devtools::load_all(a[1], quiet = TRUE))",
+    "data.table::setDTthreads(2)",
+    "options(ORFik.ctfst_hook = function(s) if (identical(s, 'recover_before_rename')) {",
+    "  cat(Sys.getpid(), file = a[3]); Sys.sleep(as.numeric(a[4])) })",
+    "cat('recovered:', ORFik::countTable_fst_recover(a[2], 'mrna'), '\n')"),
+    c(shQuote(pkg), shQuote(p), shQuote(ready), "8"))
+  expect_true(ct_wait_file(ready, 120))
+  t0 <- Sys.time()
+  countTable_fst_write(x$m[, 1:3], p, "mrna", gene_ids = x$genes)
+  waited <- as.numeric(difftime(Sys.time(), t0, units = "secs"))
+  expect_gt(waited, 1)                       # it waited for the recovery's lock
+  expect_identical(countTable_fst(p, "mrna"), x$m[, 1:3])   # the published write stands
+  expect_false(file.exists(file.path(p, ".mrna.swap.rds")))
+  Sys.sleep(1)
+  expect_identical(countTable_fst(p, "mrna"), x$m[, 1:3])   # and the recovery did not undo it
+  expect_true(any(grepl("recovered:", readLines(child$out, warn = FALSE))))
+})
+
+test_that("the writer lock is a real OS lock: one holder, released when the owner is killed", {
+  pkg <- ct_pkg_dir()
+  skip_if(is.null(pkg), "package source not found")
+  x <- ct_toy()
+  dir <- tempfile("ctfst")
+  countTable_fst_write(x$m, dir, "mrna")
+  lock <- file.path(dir, ".mrna.wlock")
+  ready <- tempfile()
+  child <- ct_run_child(c(
+    "a <- commandArgs(TRUE)",
+    "suppressMessages(devtools::load_all(a[1], quiet = TRUE))",
+    "l <- ORFik:::.ctfst_lock(a[2], 'mrna', op = 'hold')",
+    "cat(Sys.getpid(), file = a[3])",
+    "Sys.sleep(as.numeric(a[4])); ORFik:::.ctfst_unlock(l)"),
+    c(shQuote(pkg), shQuote(dir), shQuote(ready), "120"))
+  expect_true(ct_wait_file(ready, 120))
+  pid <- as.integer(readLines(ready, warn = FALSE)[1])
+  # however old the lock looks, a LIVE owner is never displaced (an hour-long write used to be)
+  Sys.setFileTime(lock, Sys.time() - 7200)
+  expect_error(ORFik:::.ctfst_lock(dir, "mrna", timeout = 1), "Another process is writing")
+  expect_error(ORFik:::.ctfst_lock(dir, "mrna", timeout = 1), "Another process is writing")
+  # kill the holder: the kernel releases the lock, so the next writer gets it at once
+  tools::pskill(pid, tools::SIGKILL)
+  Sys.sleep(1)
+  l <- ORFik:::.ctfst_lock(dir, "mrna", timeout = 30)
+  expect_identical(l$mode, "flock")
+  expect_true(ORFik:::.ctfst_unlock(l))
+  countTable_fst_write(x$m[, 1:2], dir, "mrna")
+  expect_identical(countTable_fst(dir, "mrna"), x$m[, 1:2])
+})
+
+test_that("library keys are normalised, and a label that shadows a Run is refused", {
+  x <- ct_toy(n_lib = 3L)
+  dir <- tempfile("ctfst")
+  se <- x$se
+  SummarizedExperiment::colData(se)$Run <- c("X", "Y", "Z")
+  countTable_fst_write(se, dir, "mrna", gene_ids = x$genes)
+  one <- function(run, label = paste0("lib_", run)) {
+    m1 <- x$m[, 1, drop = FALSE]; colnames(m1) <- label
+    SummarizedExperiment::SummarizedExperiment(assays = list(counts = m1),
+      colData = S4Vectors::DataFrame(Run = run))
+  }
+  # a space, a padded key and the words that stand for a missing value are not new libraries
+  for (r in c(" ", "   ", "NA", "na", "NULL", "n/a")) {
+    expect_error(countTable_fst_append(dir, "mrna", one(r)), "no usable Run", label = r)
+  }
+  expect_error(countTable_fst_append(dir, "mrna", one("X ")), "already has 1 of these libraries")
+  expect_error(countTable_fst_append(dir, "mrna", one(" X")), "already has 1 of these libraries")
+  expect_error(countTable_fst_append(dir, "mrna", one("x")), "differs only in case")
+  # a column label that is another library's Run would shadow it
+  expect_error(countTable_fst_append(dir, "mrna", one("Q", label = "X")), "name two libraries")
+  # nothing of that was appended
+  expect_equal(countTable_fst_index(dir, "mrna", "manifest")$n_libraries, 3L)
+  expect_identical(countTable_fst(dir, "mrna", libraries = "X"), x$m[, 1, drop = FALSE])
+  # and the same strings are refused as identifiers of a read
+  expect_error(countTable_fst(dir, "mrna", libraries = "X "), "cannot name a library")
+  expect_error(countTable_fst(dir, "mrna", libraries = "NA"), "cannot name a library")
+  # an honest new library still appends
+  countTable_fst_append(dir, "mrna", one("W"))
+  expect_equal(countTable_fst_index(dir, "mrna", "manifest")$n_libraries, 4L)
+})
+
+test_that("orphan build directories are pruned and a region entry stays in its own store", {
+  x <- ct_toy()
+  dir <- tempfile("ctfst"); dir2 <- tempfile("ctfst")
+  countTable_fst_write(x$m, dir, "mrna", gene_ids = x$genes)
+  store <- file.path(dir, ".ctfst_gen", "mrna")
+  orphan <- file.path(store, ".build-20200101000000.000-1")
+  dir.create(orphan); writeLines("x", file.path(orphan, "junk"))
+  Sys.setFileTime(orphan, Sys.time() - 2 * 86400)
+  # hidden directories were invisible to the pruning, so they accumulated for ever
+  expect_true(dir.exists(orphan))
+  countTable_fst_write(x$m[, 1:2], dir, "mrna", gene_ids = x$genes)
+  expect_false(dir.exists(orphan))
+  expect_identical(countTable_fst(dir, "mrna"), x$m[, 1:2])
+  # a region entry that points into another table's generation store is an error, not that table
+  countTable_fst_write(x$m * 100L, dir2, "mrna", gene_ids = x$genes)
+  g2 <- Sys.readlink(file.path(dir2, "mrna"))
+  unlink(file.path(dir, "mrna"))
+  expect_true(file.symlink(file.path("..", basename(dir2), g2), file.path(dir, "mrna")))
+  expect_error(countTable_fst(dir, "mrna"), "not in its own generation store")
+  # a generation directory put back under another name is an error too
+  renamed <- file.path(dir2, ".ctfst_gen", "mrna", "20991231235959.000-1")
+  expect_true(file.rename(file.path(dir2, g2), renamed))
+  unlink(file.path(dir2, "mrna"))
+  expect_true(file.symlink(file.path(".ctfst_gen", "mrna", basename(renamed)),
+                           file.path(dir2, "mrna")))
+  expect_error(countTable_fst(dir2, "mrna"), "not the generation its manifest names")
 })

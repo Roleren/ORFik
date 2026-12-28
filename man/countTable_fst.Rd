@@ -15,7 +15,7 @@ countTable_fst(
   gene_layout_max = 2000L,
   threads = NULL,
   allow_stale = FALSE,
-  integrity = getOption("ORFik.ctfst_integrity", "fingerprint")
+  integrity = getOption("ORFik.ctfst_integrity", "partial")
 )
 }
 \arguments{
@@ -48,12 +48,21 @@ threads for the library layout (large columns: decompression scales)}
 \item{allow_stale}{logical, default FALSE: a table whose source count table changed after it
 was written (a rebuild that failed left the old files in place) is an error; TRUE warns instead}
 
-\item{integrity}{how much of every file that is opened is checked against the manifest:
-"fingerprint" (default, md5 of the first and last blocks of the file: catches a file replaced
-by one of the same size, e.g. a file of another table or another generation), "size" (the file
-size only, cheapest) or "full" (md5 of the whole file). Set another default with
-\code{options(ORFik.ctfst_integrity = ...)}; \code{\link{countTable_fst_verify}} checks every
-file of a table at once.}
+\item{integrity}{how much of every file that is opened (the two index files included) is
+checked against the manifest:
+\itemize{
+  \item "size": the file size only, cheapest
+  \item "partial" (default, also under its old name "fingerprint"): md5 of the first 256 KiB
+    and the last 64 KiB. A file smaller than that is hashed whole; of a larger file the middle
+    is NOT checked, so this catches a file replaced by another of the same size (another table,
+    another generation: they differ in the header or the first data block) but not a same-size
+    change in the middle of a large file. \code{\link{countTable_fst_verify}} reports exactly
+    what fraction a level hashed.
+  \item "full": md5 of every whole file the read opens, index files included
+}
+Set another default with \code{options(ORFik.ctfst_integrity = ...)}.
+\code{\link{countTable_fst_verify}} checks every file of a table at once, and
+\code{\link{countTable_fst_append}} verifies the whole table before it appends.}
 }
 \value{
 see type. Rows in query order (genes: their transcripts in table order), all rows when
@@ -92,6 +101,7 @@ Other countTable:
 \code{\link{countTable_fst_append}()},
 \code{\link{countTable_fst_dir}()},
 \code{\link{countTable_fst_index}()},
+\code{\link{countTable_fst_recover}()},
 \code{\link{countTable_fst_regions}()},
 \code{\link{countTable_fst_verify}()},
 \code{\link{countTable_fst_write}()},

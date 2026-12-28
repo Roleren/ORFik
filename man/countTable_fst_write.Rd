@@ -69,8 +69,10 @@ current one is kept (\code{keep_generations}) for readers that are still reading
 costs its disk space until the next write. A region directory written before this version (or
 a tree copied with a tool that follows symlinks) is a plain directory: it is read as it is, and
 the next write turns it into a generation, with a marker that a reader completes or rolls back
-if that one swap is interrupted. One writer works on a region at a time (a lock directory whose
-owner pid is checked, so a killed writer does not block the next one).
+if that one swap is interrupted (\code{\link{countTable_fst_recover}} finishes it; a reader
+never does). One writer works on a region at a time: an exclusive \code{flock(2)} on
+\code{<out_dir>/.<region>.wlock}, which the kernel releases when the writer dies, so there is
+no stale lock to take over and two writers can never hold the same region.
 
 Whole-number double tables are stored as integer (half the size; values unchanged) and
 read back as double. Other doubles are stored as double. A missing count (\code{NA}) stays
@@ -100,6 +102,7 @@ Other countTable:
 \code{\link{countTable_fst_append}()},
 \code{\link{countTable_fst_dir}()},
 \code{\link{countTable_fst_index}()},
+\code{\link{countTable_fst_recover}()},
 \code{\link{countTable_fst_regions}()},
 \code{\link{countTable_fst_verify}()},
 \code{\link{countTable_regions}()}
