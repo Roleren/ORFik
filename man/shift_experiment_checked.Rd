@@ -31,7 +31,8 @@ shift_experiment_checked(
   mito,
   log,
   BPPARAM,
-  frame.only = FALSE
+  frame.only = FALSE,
+  refine.reference = FALSE
 )
 }
 \value{

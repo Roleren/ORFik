@@ -30,6 +30,7 @@ Other pshifting:
 \code{\link{shiftFootprintsByExperiment}()},
 \code{\link{shiftPlots}()},
 \code{\link{shift_plausible_offsets}()},
+\code{\link{shift_refine_by_reference}()},
 \code{\link{shifts_load}()},
 \code{\link{shifts_save}()}
 }

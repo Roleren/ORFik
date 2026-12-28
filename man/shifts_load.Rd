@@ -41,6 +41,7 @@ Other pshifting:
 \code{\link{shiftPlots}()},
 \code{\link{shift_is_prokaryote}()},
 \code{\link{shift_plausible_offsets}()},
+\code{\link{shift_refine_by_reference}()},
 \code{\link{shifts_save}()}
 }
 \concept{pshifting}

@@ -527,7 +527,7 @@ shift_experiment_checked <- function(df, rfpFiles, path, start, stop, top_tx, mi
                                      minThreeUTR, firstN, min_reads, min_reads_TIS, accepted.lengths,
                                      output_format, heatmap, tx, shift.list, must.be.periodic, txNames,
                                      strict.fft, verbose, check.shifts, plausible.offsets, mito,
-                                     log, BPPARAM, frame.only = FALSE) {
+                                     log, BPPARAM, frame.only = FALSE, refine.reference = FALSE) {
   is_mito <- if (mito) shift_is_mito(df) else rep(FALSE, nrow(df))
   names(is_mito) <- rfpFiles
   export_one <- function(rfp, file, tab) {
@@ -536,7 +536,7 @@ shift_experiment_checked <- function(df, rfpFiles, path, start, stop, top_tx, mi
     pshifts_export(shifted, paste0(path, remove.file_ext(file, basename = TRUE)), df, output_format)
   }
   # Pass 1 (one import per library): detect + check, shift and export
-  detected <- bplapply(rfpFiles, function(file, df, shift.list, is_mito, frame.only) {
+  detected <- bplapply(rfpFiles, function(file, df, shift.list, is_mito, frame.only, refine.reference) {
     message(file)
     rfp <- fimport(file)
     shifts <- shift.list[file][[1]]
@@ -557,11 +557,13 @@ shift_experiment_checked <- function(df, rfpFiles, path, start, stop, top_tx, mi
                          min_reads_TIS = min_reads_TIS, accepted.lengths = accepted.lengths,
                          heatmap = heatmap, tx = tx, must.be.periodic = must.be.periodic,
                          strict.fft = strict.fft, verbose = verbose, check.shifts = check.shifts,
-                         plausible.offsets = plausible.offsets, frame.only = frame.only)
+                         plausible.offsets = plausible.offsets, frame.only = frame.only,
+                         refine.reference = refine.reference)
     }
     export_one(rfp, file, shifts)
     shifts
-  }, df = df, shift.list = shift.list, is_mito = is_mito, frame.only = frame.only, BPPARAM = BPPARAM)
+  }, df = df, shift.list = shift.list, is_mito = is_mito, frame.only = frame.only,
+     refine.reference = refine.reference, BPPARAM = BPPARAM)
   names(detected) <- rfpFiles
   checks <- lapply(detected, function(x) attr(x, "shift_check"))
   # Sibling consensus: lengths that fell back to a consensus inside their library are re-decided with the
@@ -582,6 +584,8 @@ shift_experiment_checked <- function(df, rfpFiles, path, start, stop, top_tx, mi
                              !(sub("^confirmed_", "", lg$method) %in% c("tis_peak", "tts_peak", "frame_class_tis_peak",
                                                                         "frame_class_tts_peak", "tis_tts_peak",
                                                                         "frame_class_tis_tts_peak", "detected"))]
+    rf <- attr(detected[[i]], "shift_refine")
+    if (!is.null(rf)) upd <- setdiff(upd, rf[rf$decision == "changed"]$fraction) # reference refinement wins
     if (!length(upd)) next
     new <- ch$log$final[match(upd, ch$log$fraction)]
     old <- lg$final[match(upd, lg$fraction)]
@@ -596,8 +600,9 @@ shift_experiment_checked <- function(df, rfpFiles, path, start, stop, top_tx, mi
     message("P-shift check, sibling consensus for ", basename(rfpFiles[i]), ": ",
             paste0(upd, ":", new, collapse = " "))
   }
+  refines <- lapply(detected, function(x) attr(x, "shift_refine"))
   detected <- lapply(detected, function(x) {
-    x <- as.data.table(x); setattr(x, "shift_check", NULL); x })
+    x <- as.data.table(x); setattr(x, "shift_check", NULL); setattr(x, "shift_refine", NULL); x })
   if (length(redo)) {
     bplapply(rfpFiles[redo], function(file, detected) {
       export_one(fimport(file), file, detected[[file]])
@@ -622,6 +627,18 @@ shift_experiment_checked <- function(df, rfpFiles, path, start, stop, top_tx, mi
           rows <- rbindlist(list(old[!(file %in% rows$file)], rows), fill = TRUE)
       }
       fwrite(rows, f)
+    }
+    rrows <- rbindlist(lapply(seq_along(refines), function(i)
+      if (is.null(refines[[i]])) NULL else copy(refines[[i]])[, file := basename(rfpFiles[i])]), fill = TRUE)
+    if (nrow(rrows) > 0) {
+      data.table::setcolorder(rrows, "file")
+      f <- file.path(path, "shift_refine.csv")
+      if (file.exists(f)) {
+        old <- tryCatch(fread(f), error = function(e) NULL)
+        if (!is.null(old) && "file" %in% colnames(old))
+          rrows <- rbindlist(list(old[!(file %in% rrows$file)], rrows), fill = TRUE)
+      }
+      fwrite(rrows, f)
     }
   }
   shifts
