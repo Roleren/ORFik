@@ -1245,3 +1245,106 @@ test_that("snapshots default to the table's own drive and never to /tmp or tempd
     expect_identical(countTable_fst(dir, "mrna", layout = "library"), x$m)
   })
 })
+
+test_that("a copy whose lock is held is never swept, whatever pid its name carries", {
+  skip_on_os("windows")
+  sd <- tempfile("snaplock"); dir.create(sd, mode = "0700")
+  old <- options(ORFik.ctfst_snapshot_dir = sd, ORFik.ctfst_snapshot = TRUE)
+  on.exit(options(old), add = TRUE)
+  src <- tempfile(); writeLines("x", src)
+  p <- ORFik:::.ctfst_snapshot(src)
+  d <- attr(p, "snapshot_dir")
+  fd <- ORFik:::.ctfst_snap_live[[d]]
+  expect_true(file.exists(file.path(d, ORFik:::.CTFST_SNAP_LOCK)))
+  expect_true(!is.na(fd) && fd >= 0L)                 # a real flock(2), not the fallback
+  expect_identical(ORFik:::.ctfst_snap_claim(d)$state, "busy")
+  # review 8: two readers of the same user in SEPARATE PID NAMESPACES both had pid 1, and the
+  # second deleted the first's live 305 s copy. Here the collision is forced - the copy is
+  # renamed to this process's own pid and dropped from the registry, which is exactly what the
+  # other process's sweep saw - and the lock is what has to keep it. probe8/ns.R does it for
+  # real with two R processes under 'unshare -rpf'.
+  d2 <- file.path(sd, paste0("ORFik_ctfst_snap_", Sys.getpid(), "_cafebabe"))
+  expect_true(file.rename(d, d2))
+  rm(list = d, envir = ORFik:::.ctfst_snap_live)
+  Sys.setFileTime(d2, Sys.time() - 400)
+  expect_equal(ORFik:::.ctfst_snap_sweep(sd), 0L)
+  expect_true(dir.exists(d2))
+  # and a copy nobody holds any more is collectable AT ONCE: the kernel released the lock when
+  # its owner died, so no age and no pid has to be guessed at
+  expect_equal(ORFik:::ctfst_flock_release(as.integer(fd)), 0L)
+  claim <- ORFik:::.ctfst_snap_claim(d2)                  # and release it again: a claim that
+  expect_identical(claim$state, "held")                   # is not released holds the copy itself
+  expect_equal(ORFik:::ctfst_flock_release(as.integer(claim$fd)), 0L)
+  Sys.setFileTime(d2, Sys.time())
+  expect_equal(ORFik:::.ctfst_snap_sweep(sd), 1L)
+  expect_false(dir.exists(d2))
+  expect_equal(length(list.files(sd, all.files = TRUE, no.. = TRUE)), 0L)
+})
+
+test_that("a snapshot directory is registered, swept and filled under its RESOLVED path", {
+  skip_on_os("windows")
+  base <- tempfile("snaprel"); dir.create(base)
+  owd <- setwd(base)
+  old <- options(ORFik.ctfst_snapshot_dir = "rel", ORFik.ctfst_snapshot = TRUE)
+  on.exit({ setwd(owd); options(old) }, add = TRUE)
+  dir.create("rel", mode = "0700")
+  src <- file.path(base, "src"); writeLines("x", src)
+  p <- ORFik:::.ctfst_snapshot(src)
+  # a relative path registered as live never matched the absolute one the sweep saw, and a read
+  # deleted its own live copy (review 8)
+  expect_true(startsWith(attr(p, "snapshot_dir"), "/"))
+  expect_true(all(startsWith(ls(ORFik:::.ctfst_snap_live), "/")))
+  Sys.setFileTime(attr(p, "snapshot_dir"), Sys.time() - 400)
+  expect_equal(ORFik:::.ctfst_snap_sweep(normalizePath("rel")), 0L)
+  expect_true(file.exists(p))
+  ORFik:::.ctfst_snap_release(p)
+  expect_equal(length(list.files("rel", all.files = TRUE, no.. = TRUE)), 0L)
+})
+
+test_that("every directory above the snapshot directory must be one nobody else may rename in", {
+  skip_on_os("windows")
+  gp <- tempfile("snapgp")
+  sd <- file.path(gp, "p", "snaps"); dir.create(sd, recursive = TRUE)
+  old <- options(ORFik.ctfst_snapshot_dir = sd, ORFik.ctfst_snapshot = TRUE)
+  on.exit({ suppressWarnings(Sys.chmod(gp, "0700", use_umask = FALSE)); options(old) }, add = TRUE)
+  src <- tempfile(); writeLines("x", src)
+  Sys.chmod(sd, "0700", use_umask = FALSE)
+  Sys.chmod(file.path(gp, "p"), "0755", use_umask = FALSE)
+  # a 0777 GRANDPARENT passed round 7's check, which looked at the immediate parent only
+  Sys.chmod(gp, "0777", use_umask = FALSE)
+  expect_error(ORFik:::.ctfst_snapshot(src), "world-writable without the sticky bit")
+  expect_error(ORFik:::.ctfst_snapshot(src), gp, fixed = TRUE)
+  Sys.chmod(gp, "1777", use_umask = FALSE)      # sticky: only the owner may rename there
+  ORFik:::.ctfst_snap_release(ORFik:::.ctfst_snapshot(src))
+  Sys.chmod(gp, "2775", use_umask = FALSE)      # group-writable, but a group of one: private
+  ORFik:::.ctfst_snap_release(ORFik:::.ctfst_snapshot(src))
+  expect_true(ORFik:::.ctfst_user() %in% ORFik:::.ctfst_group_writers(file.info(gp)$grname))
+  expect_null(ORFik:::.ctfst_group_writers("no such group exists anywhere"))
+  # and the RESOLVED path is what is checked, never the path as given: a symlink into an
+  # untrusted tree is refused, and so is a relative one
+  real <- file.path(gp, "p", "real"); dir.create(real, mode = "0700")
+  Sys.chmod(gp, "0777", use_umask = FALSE)
+  lnk <- tempfile("snaplink"); invisible(file.symlink(real, lnk))
+  options(ORFik.ctfst_snapshot_dir = lnk)
+  expect_error(ORFik:::.ctfst_snapshot(src), "world-writable without the sticky bit")
+  Sys.chmod(gp, "0700", use_umask = FALSE)
+  expect_identical(ORFik:::.ctfst_resolve(lnk), normalizePath(real))
+  expect_identical(ORFik:::.ctfst_ancestors("/a/b/c"), c("/a/b", "/a", "/"))
+})
+
+test_that("the missing-parent and permission refusals say how much room the drive has", {
+  skip_on_os("windows")
+  skip_if(is.na(ORFik:::.ctfst_free_gb(tempdir())), "df cannot report free space here")
+  src <- tempfile(); writeLines("x", src)
+  old <- options(ORFik.ctfst_snapshot = TRUE,
+                 ORFik.ctfst_snapshot_dir = file.path(tempfile("no_parent"), "snaps"))
+  on.exit(options(old), add = TRUE)
+  expect_error(ORFik:::.ctfst_snapshot(src), "does not exist")
+  expect_error(ORFik:::.ctfst_snapshot(src), "GB free")
+  sd <- tempfile("snapperm"); dir.create(sd, mode = "0700")
+  Sys.chmod(sd, "0777", use_umask = FALSE)
+  options(ORFik.ctfst_snapshot_dir = sd)
+  expect_error(ORFik:::.ctfst_snap_root(), "GB free")
+  Sys.chmod(sd, "0700", use_umask = FALSE)
+  expect_error(ORFik:::.ctfst_snap_force_mode(src, "0400", 448L, "a test file"), "GB free")
+})

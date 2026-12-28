@@ -1,3 +1,32 @@
+ORFik 1.29.52
+=============
+
+    o countTable_fst(): a copy in use is held with a lock, every directory
+      above the snapshot directory is checked, and the refusals report the
+      free space (the eighth review's three changes).
+      - a read holds an flock(2) on a lock file inside every private copy
+        for as long as the copy is in use, and a sweep removes a copy only
+        when it can TAKE that lock. Pids were the old rule and they are not
+        unique here: two readers of the same user in SEPARATE PID
+        NAMESPACES both had pid 1, and the second deleted the first's live
+        305 s copy. A copy whose owner died is now collectable at once (the
+        kernel releases the lock), with no age or pid guessed at.
+      - the snapshot directory is registered, swept and filled under its
+        RESOLVED absolute path. normalizePath() hands back a path it cannot
+        resolve as given, so a relative directory was registered relative
+        and never matched the absolute path a sweep saw: a read deleted its
+        own live copy.
+      - EVERY directory above the snapshot directory is checked, up to "/",
+        not just the immediate parent: a 0777 GRANDPARENT passed with a
+        0755 parent and a 0755 root, and whoever may rename there can
+        substitute the directory between the hash and the parse. Group- or
+        world-writable without the sticky bit is refused, as is a directory
+        belonging to another user; a group that grants write to nobody but
+        the owner (the 02775 <user>:<user> data directories of this server)
+        is private in the sense that matters.
+      - the missing-parent, ownership, mode and chmod refusals now report
+        the free space on the drive, as the copy failures already did.
+
 ORFik 1.29.51
 =============
 

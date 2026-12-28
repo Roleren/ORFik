@@ -74,17 +74,25 @@ The private copies are made beside the table, on the drive that already holds it
 \code{<parent of path>/.ORFik_ctfst_snapshots_<user>} (never \code{tempdir()} or \code{/tmp},
 which on a shared machine is the OS's disk - a library-layout read copies about a gigabyte).
 \code{options(ORFik.ctfst_snapshot_dir = )} or the environment variable
-\code{ORFIK_CTFST_SNAPSHOT_DIR} put them somewhere else; that directory, and its parent, must
-be private (a parent that is group- or world-writable without the sticky bit is refused: anyone
-who may rename there could substitute the copy between the hash and the parse), and it must
-have room for the largest file a read opens (one gene chunk, or the whole column file of a
-library-layout read). A directory that is missing, not private or full is an error naming it
-and what to set; a read never falls back to \code{/tmp}.
+\code{ORFIK_CTFST_SNAPSHOT_DIR} put them somewhere else; that directory must be yours and
+writable by nobody else, and so must EVERY directory above it, up to \code{/} (one that is
+group- or world-writable without the sticky bit, or that belongs to another user, is refused:
+whoever may rename there could substitute the copy between the hash and the parse - a
+group-writable directory whose group grants write to nobody but its owner, as the 02775
+\code{<user>:<user>} data directories of a server are, is private in that sense and passes).
+The check follows symlinks and uses the resolved path. The directory must also have room for
+the largest file a read opens (one gene chunk, or the whole column file of a library-layout
+read). A directory that is missing, not private or full is an error naming it, what to set and
+how much room the drive has; a read never falls back to \code{/tmp}.
 
-A copy is removed as soon as its file has been parsed, error or not. A reader that is KILLED
-leaves one behind: its name carries the pid that made it, and the next read of the same table
-by the same user removes it once that pid is gone and it is at least five minutes old. A copy
-of a live reader, of another user, or any other file in the directory is never touched.
+A copy is removed as soon as its file has been parsed, error or not. While it is in use the
+read holds an \code{flock(2)} on a lock file inside it, and a later read of the same table by
+the same user removes a copy only when it can TAKE that lock: a copy somebody is parsing is
+never touched, and a copy left behind by a reader that was KILLED is collectable at once,
+because the kernel releases an flock when the process holding it dies. (A pid cannot do that
+job: on a machine where the same user runs in several containers, two readers in separate PID
+namespaces both had pid 1 and one deleted the other's live copy.) A copy of another user, or
+any other file in the directory, is never touched.
 
 \code{options(ORFik.ctfst_snapshot = FALSE)} parses the files where they lie, as before: it
 saves the copy, and it is only safe for a table that no build can replace while it is being

@@ -927,13 +927,63 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
 .ctfst_snap_mode <- function() if (.ctfst_snapshots_on()) "snapshot" else "nosnapshot"
 
 # <pid> and a random tail: a sweep can tell this reader's copies from everything else in the
-# directory (a sweep that matched "^snap" once deleted an unrelated file called snapnotes)
+# directory (a sweep that matched "^snap" once deleted an unrelated file called snapnotes). The
+# pid is NOT what keeps a live copy safe - see .ctfst_snap_sweep() and .CTFST_SNAP_LOCK.
 .CTFST_SNAP_PREFIX <- "ORFik_ctfst_snap"
 .CTFST_SNAP_RE <- "^ORFik_ctfst_snap_[0-9]+_[A-Za-z0-9]+$"
 
-# The snapshot directories this process holds right now (name = path): a sweep never takes one of
-# these, and every one of them is removed by the read that made it (.ctfst_snap_release).
+# One lock file inside every copy directory, held with flock(2) (src/ctfst_flock.cpp) by the read
+# that made the copy for as long as it is in use. A sweep removes a copy only when it can TAKE
+# that lock, so a copy somebody is parsing is never removed however old it looks and whatever pid
+# its name carries, and a copy whose owner is gone is collectable AT ONCE - the kernel drops an
+# flock when the process holding it dies, which no pid rule can be made to do. Pids were that rule
+# until review 8: two readers of the same user in SEPARATE PID NAMESPACES (ordinary here, where
+# agents run in different containers over the same storage) both had pid 1, and the second deleted
+# the first's live 305 s copy, because a copy whose name carries "my own" pid was taken for a
+# leftover of this process. The lock file lives INSIDE the copy directory, so it disappears with
+# it and the snapshot root stays clean.
+.CTFST_SNAP_LOCK <- ".ctfst_inuse"
+
+# The snapshot directories this process holds right now (name = RESOLVED path, value = the fd that
+# holds its lock, or NA where flock(2) is unavailable): a sweep never takes one of these, and
+# every one of them is removed by the read that made it (.ctfst_snap_release). The key is the
+# resolved path because a relative one never matched what a sweep saw (review 8).
 .ctfst_snap_live <- new.env(parent = emptyenv())
+
+# Create the lock file of a copy directory and hold it. NA when this build or this file system
+# cannot lock: the copy is still registered and still removed by its own read, and the sweep falls
+# back to the pid and age rule for it.
+.ctfst_snap_hold <- function(dir) {
+  acquire <- tryCatch(ctfst_flock_acquire, error = function(e) NULL)
+  if (is.null(acquire)) return(NA_integer_)
+  lk <- file.path(dir, .CTFST_SNAP_LOCK)
+  got <- tryCatch(acquire(lk), error = function(e) NULL)
+  if (is.null(got) || as.integer(got$fd) < 0L) return(NA_integer_)
+  suppressWarnings(Sys.chmod(lk, "0600", use_umask = FALSE))
+  as.integer(got$fd)
+}
+
+# Try to take the lock of somebody else's copy directory, without waiting.
+#   "held"   we hold it now: nobody is using this copy (its owner finished or died)
+#   "busy"   somebody holds it: the copy is in use
+#   "none"   no lock file at all (made by an older ORFik, or by a read that died in the moment
+#            between creating the directory and locking it): the pid and age rule decides
+#   "nolock" this build or this file system cannot lock: the same fallback
+.ctfst_snap_claim <- function(dir) {
+  lk <- file.path(dir, .CTFST_SNAP_LOCK)
+  if (!file.exists(lk)) return(list(state = "none", fd = -1L))
+  acquire <- tryCatch(ctfst_flock_acquire, error = function(e) NULL)
+  if (is.null(acquire)) return(list(state = "nolock", fd = -1L))
+  got <- tryCatch(acquire(lk), error = function(e) NULL)
+  if (is.null(got)) return(list(state = "nolock", fd = -1L))
+  if (as.integer(got$fd) >= 0L) return(list(state = "held", fd = as.integer(got$fd)))
+  if (as.integer(got$errno) %in% .ctfst_flock_unsupported)
+    return(list(state = "nolock", fd = -1L))
+  # EWOULDBLOCK/EAGAIN (11 here, 35 on BSD) means another process holds it. Anything else - a lock
+  # file this user cannot even open - is treated the same way: a copy that cannot be claimed is
+  # never deleted.
+  list(state = "busy", fd = -1L)
+}
 
 .ctfst_user <- function() {
   u <- tryCatch(unname(Sys.info()[["user"]]), error = function(e) NA_character_)
@@ -960,6 +1010,35 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
   if (length(v) != 1L || is.na(v)) NA_real_ else v / 1024^3
 }
 
+# " (12.34 GB free on /x)" for an error message, "" when df cannot say. The nearest directory that
+# exists is measured, so a message about a MISSING directory can still report the room on the
+# drive it would live on: a read that cannot make its copy says how much room there is, and
+# review 8 asked the missing-parent and permission refusals to say it too.
+.ctfst_free_note <- function(dir) {
+  d <- dir
+  while (!dir.exists(d)) {
+    up <- dirname(d)
+    if (identical(up, d)) break
+    d <- up
+  }
+  free <- .ctfst_free_gb(d)
+  if (is.na(free)) "" else paste0(" (", round(free, 2), " GB free on ", d, ")")
+}
+
+# The resolved absolute path of something that need not exist yet: normalizePath() hands a path it
+# cannot resolve BACK AS GIVEN (a relative one stays relative), and a relative path registered as
+# a live copy never matched the absolute one a sweep saw - which is how a read deleted its own
+# live copy (review 8). Everything below works on the resolved path and nothing on the path as
+# given: a symlinked snapshot directory is checked, swept and filled where its bytes really are.
+.ctfst_resolve <- function(p) {
+  if (length(p) != 1L || is.na(p) || !nzchar(p)) return(p)
+  p <- path.expand(p)
+  if (file.exists(p)) return(normalizePath(p, mustWork = FALSE))
+  up <- dirname(p)
+  if (identical(up, p)) return(p)
+  file.path(.ctfst_resolve(up), basename(p))
+}
+
 # The mode a snapshot directory or copy must really have: nothing for group or other, and exactly
 # these bits for the owner. setgid (inherited from a setgid parent, as the collection directories
 # of this server are) and the sticky bit are not compared - they do not grant anyone access.
@@ -979,7 +1058,8 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
   suppressWarnings(Sys.chmod(path, want, use_umask = FALSE))
   if (.ctfst_mode_is(path, owner_bits)) return(invisible(TRUE))
   stop("Could not set the permissions of ", what, " ", path, " to ", want, " (it is ",
-       format(file.info(path)$mode), " and the owner is ", file.info(path)$uname, "): an fst",
+       format(file.info(path)$mode), " and the owner is ", file.info(path)$uname, ")",
+       .ctfst_free_note(dirname(path)), ": an fst",
        " count table read copies every file it parses there and must be able to make the copy",
        " read only in a directory nothing can be written into. A filesystem that ignores",
        " permissions (some network or FUSE mounts), or another user's directory, cannot do that:",
@@ -987,67 +1067,177 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
        " directory of yours on a local or RAID data drive.")
 }
 
-# The snapshot directory must be private, and so must its parent: a directory another user may
-# RENAME is a directory they can substitute between the hash and the parse (they cannot write
-# into the 0500 copy directory, but they can swap the directory itself if the parent lets them
-# rename). Group- or world-writable without the sticky bit is exactly that right, so it is
-# refused; with the sticky bit (as /tmp has, 1777) only the owner may rename an entry.
-.ctfst_snap_check_parent <- function(root) {
-  parent <- dirname(normalizePath(root, mustWork = FALSE))
-  info <- file.info(parent)
-  if (!isTRUE(info$isdir))
-    stop("The fst count table snapshot directory ", root, " cannot be used: its parent ", parent,
-         " does not exist. Create it, or point options(ORFik.ctfst_snapshot_dir = ) (or",
-         " ORFIK_CTFST_SNAPSHOT_DIR) at a private directory on the drive that holds the table.")
-  m <- as.integer(info$mode)
-  if (bitwAnd(m, 18L) != 0L && bitwAnd(m, 512L) == 0L)   # 0020 | 0002 writable, 01000 sticky
-    stop("The fst count table snapshot directory ", root, " lies in ", parent, ", which is group-",
-         " or world-writable without the sticky bit (mode ", format(info$mode), "): another user",
-         " may rename entries there, so they could substitute the private copy a read has already",
-         " hashed between the hash and the parse. Run 'chmod 0700 ", parent, "' (private) or",
-         " 'chmod +t ", parent, "' (sticky, as /tmp is), or point",
-         " options(ORFik.ctfst_snapshot_dir = ) (or ORFIK_CTFST_SNAPSHOT_DIR) at a private",
-         " directory on the drive that holds the table.")
-  invisible(TRUE)
+# Every directory above a path, up to "/". No device numbers and no mount table: the walk simply
+# goes to the root, which is stricter than stopping at the mount point and needs nothing but stat.
+.ctfst_ancestors <- function(path) {
+  out <- character(0)
+  cur <- path
+  repeat {
+    up <- dirname(cur)
+    if (identical(up, cur)) break
+    out <- c(out, up)
+    cur <- up
+  }
+  out
 }
 
-# The directory the copies of this table's reads are made in. One that this read CREATES is made
-# private (and the mode is verified); one that is already there is only checked, never chmodded -
-# a reader does not change the permissions of a directory somebody else set up, it refuses it and
-# says what to set.
+# getent (which covers LDAP and NIS as well as the files) and /etc as the fallback, cached for the
+# session: the groups of a machine do not change while an R session reads a table, and a read must
+# not fork getent once per file it parses.
+.ctfst_name_cache <- new.env(parent = emptyenv())
+
+.ctfst_getent <- function(what, key = NULL) {
+  args <- c(what, if (!is.null(key)) shQuote(key))
+  suppressWarnings(tryCatch(system2("getent", args, stdout = TRUE, stderr = FALSE),
+                            error = function(e) character(0)))
+}
+
+.ctfst_passwd_lines <- function() {
+  hit <- .ctfst_name_cache[["/passwd"]]
+  if (!is.null(hit)) return(hit)
+  pw <- .ctfst_getent("passwd")
+  if (!length(pw))
+    pw <- suppressWarnings(tryCatch(readLines("/etc/passwd", warn = FALSE),
+                                    error = function(e) character(0)))
+  assign("/passwd", pw, envir = .ctfst_name_cache)
+  pw
+}
+
+# The users who may write a directory THROUGH ITS GROUP: the members of that group, plus everyone
+# whose primary group it is (they are not in the member list). NULL means "could not tell", and
+# then the directory is not trusted. A group of one - the 02775 <user>:<user> data directories of
+# this server - grants write to nobody but its owner, so it is private in the sense that matters.
+.ctfst_group_writers <- function(grname) {
+  if (length(grname) != 1L || is.na(grname) || !nzchar(grname)) return(NULL)
+  hit <- .ctfst_name_cache[[paste0("g:", grname)]]
+  if (!is.null(hit)) return(if (anyNA(hit)) NULL else hit)
+  unknown <- function() {
+    assign(paste0("g:", grname), NA_character_, envir = .ctfst_name_cache)
+    NULL
+  }
+  line <- .ctfst_getent("group", grname)
+  line <- line[startsWith(line, paste0(grname, ":"))]
+  if (!length(line)) {
+    etc <- suppressWarnings(tryCatch(readLines("/etc/group", warn = FALSE),
+                                     error = function(e) character(0)))
+    line <- etc[startsWith(etc, paste0(grname, ":"))]
+  }
+  if (!length(line)) return(unknown())
+  f <- strsplit(line[1], ":", fixed = TRUE)[[1]]
+  members <- if (length(f) >= 4L)
+    setdiff(trimws(strsplit(f[4], ",", fixed = TRUE)[[1]]), "") else character(0)
+  gid <- if (length(f) >= 3L) suppressWarnings(as.integer(f[3])) else NA_integer_
+  if (!is.na(gid)) {
+    pw <- .ctfst_passwd_lines()
+    if (!length(pw)) return(unknown())
+    pf <- strsplit(pw, ":", fixed = TRUE)
+    primary <- vapply(pf, function(x)
+      length(x) >= 4L && isTRUE(suppressWarnings(as.integer(x[4])) == gid), logical(1))
+    members <- c(members, vapply(pf[primary], function(x) x[1], character(1)))
+  }
+  members <- unique(members)
+  assign(paste0("g:", grname), members, envir = .ctfst_name_cache)
+  members
+}
+
+# The snapshot directory must be private, and so must EVERY directory above it: a directory
+# somebody else may rename in is a directory they can substitute between the hash and the parse
+# (they cannot write into the 0500 copy directory, but they can swap a directory that holds it).
+# Round 7 checked the immediate parent only, and a 0777 GRANDPARENT passed with a 0755 parent and
+# a 0755 snapshot root (review 8). The walk starts at the RESOLVED path - symlinks followed, since
+# what matters is where the copies really lie - and goes up to "/". A directory is untrusted when
+#   * it belongs to somebody other than this user and not to root: its owner may rename in it
+#     whatever its mode says (root can do anything anyway, and every machine's / is root's);
+#   * it is world-writable without the sticky bit;
+#   * it is group-writable without the sticky bit and that group grants write to somebody else.
+# The sticky bit makes a writable directory safe (only the owner of an entry may rename it), which
+# is why /tmp (1777) passes this check - it is refused as a snapshot directory for its own reason,
+# that a read's copies do not belong on the OS's shared disk.
+.ctfst_snap_check_ancestors <- function(root) {
+  rp <- .ctfst_resolve(root)
+  anc <- .ctfst_ancestors(rp)
+  if (!length(anc)) return(invisible(rp))
+  info <- file.info(anc)
+  if (!isTRUE(info$isdir[1]))
+    stop("The fst count table snapshot directory ", rp, " cannot be used: its parent ", anc[1],
+         " does not exist", .ctfst_free_note(anc[1]), ". Create it, or point",
+         " options(ORFik.ctfst_snapshot_dir = ) (or ORFIK_CTFST_SNAPSHOT_DIR) at a private",
+         " directory on the drive that holds the table.")
+  me <- .ctfst_user()
+  advice <- function(p) paste0(" Point options(ORFik.ctfst_snapshot_dir = ) (or",
+                               " ORFIK_CTFST_SNAPSHOT_DIR) at a private directory of yours on the",
+                               " drive that holds the table, or make ", p, " private.")
+  for (i in seq_along(anc)) {
+    if (!isTRUE(info$isdir[i])) next
+    m <- as.integer(info$mode[i])
+    sticky <- bitwAnd(m, 512L) != 0L
+    what <- if (i == 1L) "its parent " else "the directory "
+    # an ancestor whose owner is somebody else can be renamed by that owner whatever its mode
+    # says. root is trusted (it can do anything anyway), and so is an owner this namespace cannot
+    # resolve: uid 65534 (nobody) is what every host uid outside the map looks like inside a user
+    # namespace, and NFS with root squash does the same - refusing those would refuse every read
+    # made inside a container's own user namespace.
+    uid <- suppressWarnings(as.integer(info$uid[i]))
+    if (!is.na(info$uname[i]) && !identical(info$uname[i], me) &&
+        !is.na(uid) && !(uid %in% c(0L, 65534L)))
+      stop("The fst count table snapshot directory ", rp, " cannot be used: ", what, anc[i],
+           " above it belongs to ", info$uname[i], " and not to ", me, " or root, so its owner",
+           " can rename the private copy a read has already hashed out of the way and put their",
+           " own in its place", .ctfst_free_note(anc[i]), ".", advice(anc[i]))
+    if (!sticky && bitwAnd(m, 2L) != 0L)
+      stop("The fst count table snapshot directory ", rp, " cannot be used: ", what, anc[i],
+           " above it is world-writable without the sticky bit (mode ", format(info$mode[i]),
+           "), so another user may rename entries there and substitute the private copy a read",
+           " has already hashed between the hash and the parse", .ctfst_free_note(anc[i]),
+           ". Run 'chmod o-w ", anc[i], "' or 'chmod +t ", anc[i], "' (sticky, as /tmp is).",
+           advice(anc[i]))
+    if (!sticky && bitwAnd(m, 16L) != 0L) {
+      w <- .ctfst_group_writers(info$grname[i])
+      others <- if (is.null(w)) paste0("the group ", info$grname[i],
+                                       " could not be resolved") else setdiff(w, me)
+      if (length(others))
+        stop("The fst count table snapshot directory ", rp, " cannot be used: ", what, anc[i],
+             " above it is group-writable without the sticky bit (mode ", format(info$mode[i]),
+             ", group ", info$grname[i], ") and that group grants write to somebody else (",
+             paste(others, collapse = ", "), "), who may rename entries there and substitute the",
+             " private copy a read has already hashed between the hash and the parse",
+             .ctfst_free_note(anc[i]), ". Run 'chmod g-w ", anc[i], "' or 'chmod +t ", anc[i],
+             "'.", advice(anc[i]))
+    }
+  }
+  invisible(rp)
+}
+
+# The directory the copies of this table's reads are made in, as a RESOLVED absolute path (every
+# caller works on that, never on the path as given). One that this read CREATES is made private
+# (and the mode is verified); one that is already there is only checked, never chmodded - a reader
+# does not change the permissions of a directory somebody else set up, it refuses it and says what
+# to set. Every refusal reports the room on the drive, so one message explains both a directory
+# that cannot be used and one that has no space left.
 .ctfst_snap_root <- function(near = NULL) {
   d <- getOption("ORFik.ctfst_snapshot_dir", NULL)
   if (length(d) != 1L || !is.character(d) || is.na(d) || !nzchar(d)) {
     e <- Sys.getenv("ORFIK_CTFST_SNAPSHOT_DIR")
     d <- if (nzchar(e)) e else .ctfst_snap_default_dir(near)
   }
-  d <- path.expand(d)
+  d <- .ctfst_resolve(d)
+  # the whole chain above it, before anything is created in it
+  .ctfst_snap_check_ancestors(d)
   existed <- dir.exists(d)
-  if (!existed) {
-    if (!dir.exists(dirname(d)))
-      stop("The fst count table snapshot directory ", d, " cannot be created: ", dirname(d),
-           " does not exist. An fst count table read copies every file it parses there, so it",
-           " cannot read the table at all. Create the directory, or point",
-           " options(ORFik.ctfst_snapshot_dir = ) (or ORFIK_CTFST_SNAPSHOT_DIR) at a private",
-           " directory on a data drive (never /tmp or tempdir() on a shared machine).")
-    dir.create(d, recursive = FALSE, showWarnings = FALSE, mode = "0700")
-  }
-  if (!dir.exists(d)) {
-    free <- .ctfst_free_gb(dirname(d))
+  if (!existed) dir.create(d, recursive = FALSE, showWarnings = FALSE, mode = "0700")
+  if (!dir.exists(d))
     stop("Could not create the snapshot directory ", d, " that fst count table reads copy the",
-         " files they parse into (no permission, or no room",
-         if (!is.na(free)) paste0(": ", round(free, 2), " GB free on ", dirname(d)) else "",
-         "). Create it yourself, or point options(ORFik.ctfst_snapshot_dir = ) (or",
+         " files they parse into (no permission, or no room)", .ctfst_free_note(dirname(d)),
+         ". Create it yourself, or point options(ORFik.ctfst_snapshot_dir = ) (or",
          " ORFIK_CTFST_SNAPSHOT_DIR) at a private directory on a data drive - a read never falls",
          " back to /tmp, which on a shared machine is the OS's disk and not yours to fill.")
-  }
-  .ctfst_snap_check_parent(d)
   if (existed) {
     info <- file.info(d)
     if (!identical(info$uname[1], .ctfst_user()))
       stop("The fst count table snapshot directory ", d, " belongs to ", info$uname[1],
-           ", not to ", .ctfst_user(), ": a read must own the copies it hashes and parses. Point",
-           " options(ORFik.ctfst_snapshot_dir = ) (or ORFIK_CTFST_SNAPSHOT_DIR) at a private",
+           ", not to ", .ctfst_user(), ": a read must own the copies it hashes and parses",
+           .ctfst_free_note(d), ". Point options(ORFik.ctfst_snapshot_dir = ) (or",
+           " ORFIK_CTFST_SNAPSHOT_DIR) at a private",
            " directory of yours on the drive that holds the table.")
     m <- as.integer(info$mode)
     # what matters is who may WRITE there: a group or world writable directory lets somebody else
@@ -1058,7 +1248,8 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
       stop("The fst count table snapshot directory ", d, " is ", format(info$mode),
            " and cannot be used: a read copies every file it parses there, so it must be writable",
            " by you (rwx) and by nobody else - anyone who may write there could substitute the",
-           " copy a read has already hashed. Run 'chmod 0700 ", d, "' (or at least u+rwx,go-w),",
+           " copy a read has already hashed", .ctfst_free_note(d), ". Run 'chmod 0700 ", d,
+           "' (or at least u+rwx,go-w),",
            " or point options(ORFik.ctfst_snapshot_dir = ) (or ORFIK_CTFST_SNAPSHOT_DIR) at a",
            " private directory on the drive that holds the table. (This read does not change the",
            " mode of a directory it did not make.)")
@@ -1083,22 +1274,28 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
 # Who removes a snapshot directory, decided here and documented in countTable_fst():
 #   * the read that made it, as soon as its file has been parsed, error or not
 #     (.ctfst_snap_release() from on.exit); this is the only case in a normal session;
-#   * this process, for a copy of ITS OWN pid that it is no longer holding and that is older than
-#     max_age (300 s - a whole 1 GB column file is read in about two);
-#   * a later read of the SAME USER, for a copy left behind by a reader that was killed (a SIGKILL
-#     measured here left 51 MB of a half-made copy and 1.1 GB of a file being parsed): the name
-#     carries the pid that made it, and it is removed only once that pid is gone AND the entry is
-#     older than max_age. The default directory is per table and per user rather than per
-#     tempdir(), so the next read of that table is such a reader - nothing has to go looking
-#     through a dead session's tempdir() for it.
-# Nobody else: a directory of a live pid, of another user, or with a name this reader does not
-# write is never touched (an earlier sweep deleted another reader's live copy aged 305 s and an
-# unrelated file called snapnotes). Pids are per container, so a copy made in another container
-# by the same user is kept while a local pid of that number is alive - a kept copy costs disk, a
-# deleted live one costs a wrong read.
+#   * any later read of the SAME USER, for a copy nobody holds the lock of any more - a reader
+#     that was killed (a SIGKILL measured here left 51 MB of a half-made copy and 1.1 GB of a
+#     file being parsed), or one that could not remove its own copy. The kernel released its
+#     flock(2) when it died, so the copy is collectable at once and no age or pid is guessed at.
+#     The default directory is per table and per user rather than per tempdir(), so the next read
+#     of that table is such a reader - nothing has to go looking through a dead session's
+#     tempdir() for it.
+#   * for a directory with no lock file (an older ORFik's, or one whose maker died in the moment
+#     between creating it and locking it), the old rule: this user's, older than max_age (300 s -
+#     a whole 1 GB column file is read in about two), and either this pid's or a pid that is gone.
+# Nobody else: a copy whose lock cannot be taken, or of another user, or with a name this reader
+# does not write, is never touched (an earlier sweep deleted another reader's live copy aged 305 s
+# and an unrelated file called snapnotes). The lock is what keeps a live copy safe - a pid is not
+# unique across the containers of this server, and comparing it to Sys.getpid() deleted a live
+# copy of a reader in another PID namespace (review 8).
 .ctfst_snap_sweep <- function(root, max_age = 300) {
+  root <- .ctfst_resolve(root)
   dirs <- list.files(root, pattern = .CTFST_SNAP_RE, full.names = TRUE)
-  if (length(dirs)) dirs <- dirs[vapply(dirs, function(p) is.null(.ctfst_snap_live[[p]]), logical(1))]
+  if (length(dirs)) {
+    dirs <- vapply(dirs, .ctfst_resolve, character(1), USE.NAMES = FALSE)
+    dirs <- dirs[vapply(dirs, function(p) is.null(.ctfst_snap_live[[p]]), logical(1))]
+  }
   if (!length(dirs)) return(invisible(0L))
   info <- file.info(dirs)
   age <- as.numeric(difftime(Sys.time(), info$mtime, units = "secs"))
@@ -1108,7 +1305,14 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
   for (i in seq_along(dirs)) {
     if (!isTRUE(info$isdir[i])) next
     if (!identical(info$uname[i], me)) next
-    if (is.na(age[i]) || age[i] <= max_age) next
+    claim <- .ctfst_snap_claim(dirs[i])
+    if (identical(claim$state, "busy")) next                 # somebody is parsing that copy
+    if (identical(claim$state, "held")) {                    # its owner is gone or finished
+      .ctfst_snap_remove(dirs[i], fd = claim$fd)
+      gone <- gone + 1L
+      next
+    }
+    if (is.na(age[i]) || age[i] <= max_age) next             # no lock file: the old rule
     if (is.na(pid[i])) next
     if (pid[i] != Sys.getpid() && .ctfst_pid_alive(pid[i])) next
     .ctfst_snap_remove(dirs[i])
@@ -1126,13 +1330,18 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
   dir <- tempfile(paste0(.CTFST_SNAP_PREFIX, "_", Sys.getpid(), "_"), tmpdir = root)
   if (!dir.create(dir, recursive = FALSE, showWarnings = FALSE, mode = "0700"))
     stop("Could not create a private snapshot directory in ", root, " for the fst count table",
-         " file ", path, " (no permission, or no room): a read hashes and parses that copy, so",
-         " it cannot read the file at all.")
-  # registered before anything else can fail: a sweep never takes a directory this process holds,
-  # and every way out of this function removes it (here, or .ctfst_snap_release() in the caller)
-  assign(dir, TRUE, envir = .ctfst_snap_live)
+         " file ", path, " (no permission, or no room)", .ctfst_free_note(root), ": a read hashes",
+         " and parses that copy, so it cannot read the file at all.")
+  # registered before anything else can fail, under the RESOLVED path a sweep would see: a sweep
+  # never takes a directory this process holds, and every way out of this function removes it
+  # (here, or .ctfst_snap_release() in the caller)
+  dir <- .ctfst_resolve(dir)
+  assign(dir, NA_integer_, envir = .ctfst_snap_live)
   ok <- FALSE
   on.exit(if (!ok) .ctfst_snap_remove(dir), add = TRUE)
+  # and held with a real lock for as long as the copy is in use: that, and not the pid in its
+  # name, is what stops another reader's sweep from taking it (see .CTFST_SNAP_LOCK)
+  assign(dir, .ctfst_snap_hold(dir), envir = .ctfst_snap_live)
   .ctfst_snap_force_mode(dir, "0700", 448L, "the private snapshot directory")
   dest <- file.path(dir, basename(rel))
   cp <- isTRUE(suppressWarnings(file.copy(path, dest, overwrite = FALSE,
@@ -1167,11 +1376,17 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
   dest
 }
 
-# Remove one snapshot directory of this process (0500 while the copy is in use: see above)
-.ctfst_snap_remove <- function(dir) {
+# Remove one snapshot directory (0500 while the copy is in use: see above) and release its lock.
+# fd: the lock a sweep took of a copy that is not this process's; otherwise the one registered for
+# this process's own copy. The directory is unlinked first - the lock file inside it goes with it.
+.ctfst_snap_remove <- function(dir, fd = NULL) {
   if (length(dir) != 1L || is.na(dir) || !nzchar(dir)) return(invisible(FALSE))
+  dir <- .ctfst_resolve(dir)
+  if (is.null(fd)) fd <- .ctfst_snap_live[[dir]]
   suppressWarnings(Sys.chmod(dir, "0700", use_umask = FALSE))
   unlink(dir, recursive = TRUE, force = TRUE)
+  if (!is.null(fd) && !is.na(fd) && as.integer(fd) >= 0L)
+    try(ctfst_flock_release(as.integer(fd)), silent = TRUE)
   if (!is.null(.ctfst_snap_live[[dir]])) rm(list = dir, envir = .ctfst_snap_live)
   invisible(TRUE)
 }
@@ -1761,17 +1976,25 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
 #' \code{<parent of path>/.ORFik_ctfst_snapshots_<user>} (never \code{tempdir()} or \code{/tmp},
 #' which on a shared machine is the OS's disk - a library-layout read copies about a gigabyte).
 #' \code{options(ORFik.ctfst_snapshot_dir = )} or the environment variable
-#' \code{ORFIK_CTFST_SNAPSHOT_DIR} put them somewhere else; that directory, and its parent, must
-#' be private (a parent that is group- or world-writable without the sticky bit is refused: anyone
-#' who may rename there could substitute the copy between the hash and the parse), and it must
-#' have room for the largest file a read opens (one gene chunk, or the whole column file of a
-#' library-layout read). A directory that is missing, not private or full is an error naming it
-#' and what to set; a read never falls back to \code{/tmp}.
+#' \code{ORFIK_CTFST_SNAPSHOT_DIR} put them somewhere else; that directory must be yours and
+#' writable by nobody else, and so must EVERY directory above it, up to \code{/} (one that is
+#' group- or world-writable without the sticky bit, or that belongs to another user, is refused:
+#' whoever may rename there could substitute the copy between the hash and the parse - a
+#' group-writable directory whose group grants write to nobody but its owner, as the 02775
+#' \code{<user>:<user>} data directories of a server are, is private in that sense and passes).
+#' The check follows symlinks and uses the resolved path. The directory must also have room for
+#' the largest file a read opens (one gene chunk, or the whole column file of a library-layout
+#' read). A directory that is missing, not private or full is an error naming it, what to set and
+#' how much room the drive has; a read never falls back to \code{/tmp}.
 #'
-#' A copy is removed as soon as its file has been parsed, error or not. A reader that is KILLED
-#' leaves one behind: its name carries the pid that made it, and the next read of the same table
-#' by the same user removes it once that pid is gone and it is at least five minutes old. A copy
-#' of a live reader, of another user, or any other file in the directory is never touched.
+#' A copy is removed as soon as its file has been parsed, error or not. While it is in use the
+#' read holds an \code{flock(2)} on a lock file inside it, and a later read of the same table by
+#' the same user removes a copy only when it can TAKE that lock: a copy somebody is parsing is
+#' never touched, and a copy left behind by a reader that was KILLED is collectable at once,
+#' because the kernel releases an flock when the process holding it dies. (A pid cannot do that
+#' job: on a machine where the same user runs in several containers, two readers in separate PID
+#' namespaces both had pid 1 and one deleted the other's live copy.) A copy of another user, or
+#' any other file in the directory, is never touched.
 #'
 #' \code{options(ORFik.ctfst_snapshot = FALSE)} parses the files where they lie, as before: it
 #' saves the copy, and it is only safe for a table that no build can replace while it is being
