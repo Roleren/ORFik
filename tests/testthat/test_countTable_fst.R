@@ -1013,3 +1013,88 @@ test_that("a byte changed in the middle of a file is an error at every level", {
   expect_equal(unname(countTable_fst(dir, "mrna", layout = "library")), unname(m))
   expect_true(all(countTable_fst_verify(dir, "mrna")$xx_ok))
 })
+
+
+test_that("a read parses the private snapshot it hashed, not the path it came from", {
+  # Review 6: a timing hook paused a read after its digest checks and another process atomically
+  # replaced libraries.fst before the parse - the read hashed one set of bytes and parsed another
+  # (library A returned C's 7, by_library.fst 101), and the cache then served that parse under
+  # the hash of the restored file. Hashing and parsing are now one immutable copy.
+  x <- ct_toy()
+  dir <- tempfile("ctfst"); countTable_fst_write(x$se, dir, "mrna", gene_ids = x$genes)
+  other <- tempfile("ctfst"); countTable_fst_write(x$m * 100L, other, "mrna", gene_ids = x$genes)
+  gen <- normalizePath(file.path(dir, Sys.readlink(file.path(dir, "mrna"))))
+  gen2 <- normalizePath(file.path(other, Sys.readlink(file.path(other, "mrna"))))
+  idx <- ORFik:::.ctfst_index(gen, "mrna", dir, "full")
+  p <- ORFik:::.ctfst_file(gen, idx, "by_library.fst", "full")
+  # what the caller parses is a copy outside the table, and it is the copy that was hashed
+  expect_false(startsWith(normalizePath(p), gen))
+  expect_true(file.exists(p))
+  expect_identical(ORFik:::.ctfst_xx(p), idx$files$xx[idx$files$file == "by_library.fst"])
+  # the table file is replaced atomically, after the checks and before the parse
+  inc <- file.path(gen, "incoming")
+  expect_true(file.copy(file.path(gen2, "by_library.fst"), inc))
+  expect_true(file.rename(inc, file.path(gen, "by_library.fst")))
+  expect_equal(unname(unlist(fst::read_fst(p)[1, ])), unname(x$m[1, ]))   # not 100 * x$m
+  ORFik:::.ctfst_snap_release(p)
+  expect_false(dir.exists(attr(p, "snapshot_dir")))
+  # and the replaced file itself is an error, at every level, until it is put back
+  ORFik:::.ctfst_cache_drop(dir, "mrna")
+  for (lvl in c("size", "partial", "full"))
+    expect_error(countTable_fst(dir, "mrna", layout = "library", integrity = lvl),
+                 "holds other data|incomplete or changed")
+})
+
+test_that("the snapshots a read makes are private, read only and removed again", {
+  x <- ct_toy()
+  dir <- tempfile("ctfst"); countTable_fst_write(x$se, dir, "mrna", gene_ids = x$genes)
+  gen <- normalizePath(file.path(dir, Sys.readlink(file.path(dir, "mrna"))))
+  sd <- tempfile("snapdir")
+  old <- options(ORFik.ctfst_snapshot_dir = sd)
+  on.exit(options(old), add = TRUE)
+  expect_identical(countTable_fst(dir, "mrna", layout = "library", integrity = "full"), x$m)
+  expect_identical(countTable_fst(dir, "mrna", genes = "g1"), x$m[c(2, 7), ])
+  expect_true(dir.exists(sd))
+  # every copy is removed as soon as its file has been parsed
+  expect_equal(length(list.files(sd, recursive = TRUE, all.files = TRUE, no.. = TRUE)), 0L)
+  # while it is in use, nothing can be written over it: the directory is not writable
+  idx <- ORFik:::.ctfst_index(gen, "mrna", dir, "size")
+  p <- ORFik:::.ctfst_file(gen, idx, "by_library.fst", "size")
+  expect_true(startsWith(normalizePath(p), normalizePath(sd)))
+  if (.Platform$OS.type == "unix") {   # Windows has no directory write bit to take away
+    expect_false(file.access(dirname(p), 2L) == 0L)
+    expect_false(file.access(p, 2L) == 0L)
+  }
+  ORFik:::.ctfst_snap_release(p)
+  expect_false(dir.exists(attr(p, "snapshot_dir")))
+  # and the opt-out parses the file where it lies (documented: only without a concurrent build)
+  old2 <- options(ORFik.ctfst_snapshot = FALSE)
+  on.exit(options(old2), add = TRUE)
+  p2 <- ORFik:::.ctfst_file(gen, idx, "by_library.fst", "size")
+  expect_identical(normalizePath(p2), normalizePath(file.path(gen, "by_library.fst")))
+  expect_null(attr(p2, "snapshot_dir"))
+  expect_identical(countTable_fst(dir, "mrna", layout = "library"), x$m)
+})
+
+test_that("a file the manifest names twice is an error on read, not only in verify", {
+  x <- ct_toy()
+  dir <- tempfile("ctfst"); countTable_fst_write(x$se, dir, "mrna", gene_ids = x$genes)
+  gen <- file.path(dir, Sys.readlink(file.path(dir, "mrna")))
+  mf <- file.path(gen, "manifest.rds"); man <- readRDS(mf)
+  # a second row for the same file whose digest matches nothing: a read compared only the first
+  # row that matched and returned counts (101) while countTable_fst_verify(full) failed on it
+  dup <- man$files[man$files$file == "by_library.fst", , drop = FALSE]; dup$xx <- "wrong"
+  man2 <- man; man2$files <- rbind(man$files, dup); saveRDS(man2, mf)
+  ORFik:::.ctfst_cache_drop(dir, "mrna")
+  for (lvl in c("size", "partial", "full"))
+    expect_error(countTable_fst(dir, "mrna", integrity = lvl), "more than once")
+  expect_error(countTable_fst_verify(dir, "mrna"), "more than once")
+  expect_error(countTable_fst_index(dir, "mrna", "libraries"), "more than once")
+  # an exact duplicate row is refused too: countTable_fst_write() writes one row per file
+  man3 <- man; man3$files <- rbind(man$files, man$files[1, , drop = FALSE]); saveRDS(man3, mf)
+  ORFik:::.ctfst_cache_drop(dir, "mrna")
+  expect_error(countTable_fst(dir, "mrna"), "more than once")
+  saveRDS(man, mf); ORFik:::.ctfst_cache_drop(dir, "mrna")
+  expect_identical(countTable_fst(dir, "mrna"), x$m)
+})
+

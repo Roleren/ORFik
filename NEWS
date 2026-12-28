@@ -1,3 +1,45 @@
+ORFik 1.29.50
+=============
+
+    o countTable_fst(): hashing and parsing are one immutable snapshot
+      (the sixth review paused a read after its digest checks had passed,
+      had another process replace libraries.fst atomically, and got
+      library C's counts for library A - and kept getting them after the
+      original bytes were restored, because the cache was keyed on the
+      hash of the restored file while it held the parse of the swapped
+      one; by_library.fst gave 101 instead of 1).
+      - every file a read PARSES (manifest.rds, transcripts.fst,
+        libraries.fst and the data file it opens) is first copied to a
+        private temporary file, and the size, the xxhash64, the md5 of
+        "full" and the parse itself are all of that copy. fst cannot
+        parse from memory and takes no connection, so this is the only
+        way to make the bytes that are checked the bytes that are read.
+        The index cache is keyed on the hash of that snapshot, so a key
+        can never belong to one set of bytes and the parse to another.
+        While it is in use the copy is read only in a directory that is
+        not writable, and it is removed as soon as the file has been
+        parsed (a reader killed mid-read leaves one behind, and the next
+        read of the session removes it).
+        options(ORFik.ctfst_snapshot_dir = ) chooses where the copies are
+        made (default tempdir(); it needs room for the largest file a
+        read opens). options(ORFik.ctfst_snapshot = FALSE) parses the
+        files where they lie, as before: only for a table that no build
+        can replace while it is read.
+        The copy is what a correct read now costs: one human gene of the
+        6827-library cds collection takes 37.6 ms instead of 14.4 ms at
+        the default level (18 MB chunks), 17.2 ms with chunk_size = 512
+        (4.5 MB chunks), and a whole-column read of the 1 GB library
+        layout 1.6 s instead of 0.5 s. countTable_fst_verify() is
+        unchanged (1.2 s partial, 4.9 s full over 2 GB): it hashes the
+        files where they lie, because it parses nothing.
+      - a path the manifest names more than once is an error on READ, in
+        countTable_fst_index() and in countTable_fst_verify(). A read
+        compares the first row that matches, so a second row for the same
+        file (one with a digest that matched nothing) described bytes
+        that nothing compared - the read returned counts while
+        countTable_fst_verify(integrity = "full") failed on the same
+        table.
+
 ORFik 1.29.49
 =============
 

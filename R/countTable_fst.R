@@ -828,6 +828,18 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
   if (is.null(files) || !nrow(files))
     stop("The manifest of the fst count table in ", d, " lists no files, so nothing in that",
          " directory can be checked against it: rebuild the table with countTable_fst_write()")
+  # A path the manifest names twice is refused on READ, not only by countTable_fst_verify():
+  # .ctfst_file() checks the first row that matches, so a second row for the same file (with
+  # another digest, or no digest) described bytes that were never compared with anything - a
+  # duplicate by_library.fst row carrying xx = "wrong" was read as counts while
+  # countTable_fst_verify(integrity = "full") failed on the very same table.
+  dup <- unique(files$file[duplicated(files$file)])
+  if (length(dup))
+    stop("The manifest of the fst count table in ", d, " names ", length(dup), " file(s) more",
+         " than once (", paste(utils::head(dup, 3L), collapse = ", "), "), so they describe the",
+         " same bytes twice and a read would compare only the first row:",
+         " countTable_fst_write() writes one row per file. Rebuild the table with",
+         " countTable_fst_write(), or restore the manifest.")
   for (col in c("size", "md5", "fp", "xx", "xxfp")) {
     na <- is.na(files[[col]])
     if (any(na))
@@ -866,6 +878,109 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
   invisible(TRUE)
 }
 
+# ---------------------------------------------------------------------------------------------
+# ONE immutable snapshot per file a read parses
+#
+# Hashing a path and then re-opening it leaves a window. A review paused a read after its digest
+# checks had passed, another process atomically replaced libraries.fst, and the read hashed one
+# set of bytes and parsed another: library A returned library C's 7, and putting the original
+# bytes back did not help, because the cache was keyed on the hash of the bytes that were gone
+# while it held the parse of the bytes that had been swapped in. The same with a data file
+# (by_library.fst) returned 101 instead of 1.
+#
+# fst cannot parse from memory and takes no connection, so the only way to hash and parse the
+# same bytes is to take them out of reach first: every file a read PARSES (manifest.rds,
+# transcripts.fst, libraries.fst and the data file it opens) is copied to a private temporary
+# file, and the size, the xxhash64, the md5 and the parse are all of that copy. A replacement
+# that lands while the copy runs makes the copy fail its digest, and one that lands afterwards
+# cannot be parsed at all: the reader is no longer looking at the directory. Checks that parse
+# nothing (countTable_fst_verify(), the per-file loop of .ctfst_check_dir()) read the files where
+# they lie - there is no parse to bind them to.
+#
+# What it costs, warm, on the human cds collection of 6827 libraries (see FIX_REPORT6.md):
+# 0.8 ms instead of 0.26 ms for the 0.5 MB library index, 6.9 instead of 2.1 ms for the 4.5 MB
+# transcript index, 27 instead of 8.6 ms for an 18 MB gene chunk (chunk_size = 512: 4.5 MB
+# chunks, about 7 ms), and about a second for a 1 GB whole-column read. The copy is where that
+# time goes, so chunk_size is now also the knob for the cost of a correct read.
+#
+# options(ORFik.ctfst_snapshot_dir = ): where the copies are made (default tempdir(); it must
+# have room for the largest file a read opens - the pipeline points TMPDIR at a data drive).
+# options(ORFik.ctfst_snapshot = FALSE): parse the files where they lie, as before. Only for a
+# table that no build can touch while it is read - it is exactly the race above.
+.ctfst_snapshots_on <- function() isTRUE(getOption("ORFik.ctfst_snapshot", TRUE))
+
+.ctfst_snap_root <- function() {
+  d <- getOption("ORFik.ctfst_snapshot_dir", file.path(tempdir(), "ctfst_snapshots"))
+  if (!dir.exists(d))
+    dir.create(d, recursive = TRUE, showWarnings = FALSE, mode = "0700")
+  if (!dir.exists(d))
+    stop("Could not create the snapshot directory ", d, " that fst count table reads copy the",
+         " files they parse into (options(ORFik.ctfst_snapshot_dir = ))")
+  .ctfst_snap_sweep(d)
+  d
+}
+
+# A snapshot is removed as soon as its file has been parsed, and a read that fails removes its
+# own too - but a reader killed mid-read leaves one behind, in a directory that is 0500 while it
+# is in use and therefore needs a chmod before rm can take it. So every new snapshot first
+# removes the ones of this process that no read can still be holding (five minutes: a whole
+# 1 GB column file is read in about two).
+.ctfst_snap_sweep <- function(root, max_age = 300) {
+  dirs <- list.files(root, pattern = "^snap", full.names = TRUE)
+  if (!length(dirs)) return(invisible(0L))
+  age <- as.numeric(difftime(Sys.time(), file.mtime(dirs), units = "secs"))
+  old <- dirs[!is.na(age) & age > max_age]
+  for (p in old) {
+    Sys.chmod(p, "0700", use_umask = FALSE)
+    unlink(p, recursive = TRUE, force = TRUE)
+  }
+  invisible(length(old))
+}
+
+# A private copy of one file. The returned path carries the directory to remove afterwards in
+# attr(, "snapshot_dir"), so .ctfst_snap_release() is the only cleanup a caller needs.
+.ctfst_snapshot <- function(path, rel = basename(path)) {
+  if (!.ctfst_snapshots_on()) return(path)
+  dir <- tempfile("snap", tmpdir = .ctfst_snap_root())
+  if (!dir.create(dir, recursive = TRUE, showWarnings = FALSE, mode = "0700"))
+    stop("Could not create a private snapshot directory in ", .ctfst_snap_root())
+  dest <- file.path(dir, basename(rel))
+  ok <- isTRUE(suppressWarnings(file.copy(path, dest, overwrite = FALSE,
+                                          copy.mode = FALSE, copy.date = FALSE)))
+  if (!ok || !file.exists(dest)) {
+    unlink(dir, recursive = TRUE, force = TRUE)
+    stop("The fst count table file ", path, " could not be copied to a private snapshot in ",
+         .ctfst_snap_root(), " (missing, unreadable, or no room): a read hashes and parses that",
+         " copy, so it cannot read the file at all. Restore the file, or point",
+         " options(ORFik.ctfst_snapshot_dir = ) somewhere with room.")
+  }
+  # read only, in a directory nothing may be written into: the snapshot is immutable for the
+  # time it is hashed and parsed. A rename over it needs write permission on the directory and
+  # an open for writing needs it on the file, and the owner is checked for both - so "replace
+  # the path the reader is about to parse" fails outright instead of being a race (the review's
+  # probe replaces whatever path the reader hands back, which is this copy).
+  Sys.chmod(dest, "0400", use_umask = FALSE)
+  Sys.chmod(dir, "0500", use_umask = FALSE)
+  attr(dest, "snapshot_dir") <- dir
+  dest
+}
+
+.ctfst_snap_release <- function(x) {
+  d <- attr(x, "snapshot_dir")
+  if (!is.null(d) && length(d) && nzchar(d)) {
+    Sys.chmod(d, "0700", use_umask = FALSE)   # 0500 while the copy is in use: see .ctfst_snapshot
+    unlink(d, recursive = TRUE, force = TRUE)
+  }
+  invisible(TRUE)
+}
+
+# Check one file and parse it from the snapshot the check was made on, then drop the copy
+.ctfst_parse <- function(d, idx, rel, integrity, fun) {
+  p <- .ctfst_file(d, idx, rel, integrity)
+  on.exit(.ctfst_snap_release(p), add = TRUE)
+  fun(p)
+}
+
 # One file of a region directory, checked against the manifest before it is read:
 #   always      its size and the xxhash64 of the WHOLE file (2.1 GB/s here: 9 ms for a 19 MB
 #               human gene chunk, 0.3 ms for a 0.5 MB index file)
@@ -879,7 +994,12 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
 # error and gave different values (logs/round5_fstbits.log) - and a head/tail digest cannot see
 # them either, so a read at the old default returned wrong counts for a file it had "checked".
 # known_xx: the caller (.ctfst_index) has already hashed this file for the cache key.
-.ctfst_file <- function(d, idx, rel, integrity = "partial", known_xx = NA_character_) {
+# snapshot: TRUE (default) takes a private copy of the file and checks and returns THAT - the
+#   path to parse, which the caller releases with .ctfst_snap_release(); a character path is a
+#   snapshot the caller has already taken (.ctfst_index takes one snapshot of the three files the
+#   mapping comes from); FALSE checks the file where it lies, for a caller that parses nothing.
+.ctfst_file <- function(d, idx, rel, integrity = "partial", known_xx = NA_character_,
+                        snapshot = TRUE) {
   integrity <- .ctfst_level(integrity)
   f <- file.path(d, rel)
   files <- idx$files
@@ -887,18 +1007,28 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
   if (is.na(i))
     stop("The fst count table in ", d, " needs the file ", rel, ", which its manifest does not",
          " name: rebuild the table with countTable_fst_write()")
-  size <- file.size(f)
+  # the snapshot FIRST, and every measurement below on the snapshot: the bytes that are hashed
+  # are the bytes the caller parses, whatever happens to the file in the meantime
+  own <- isTRUE(snapshot)
+  p <- if (own) .ctfst_snapshot(f, rel) else if (is.character(snapshot)) snapshot else f
+  ok <- FALSE
+  on.exit(if (own && !ok) .ctfst_snap_release(p), add = TRUE)
+  size <- file.size(p)
   if (!isTRUE(size == files$size[i]))
     stop("The fst count table file ", f, " is incomplete or changed since it was written",
          " (", size, " bytes, manifest says ", files$size[i],
          "): rebuild the table with countTable_fst_write()")
-  got <- if (!is.na(known_xx)) known_xx else .ctfst_xx(f)
+  # known_xx is only ever the hash of the snapshot the caller passed in, never of a path
+  got <- if (!is.na(known_xx) && is.character(snapshot) && !own) known_xx else .ctfst_xx(p)
   if (!identical(got, files$xx[i]))
     stop(.ctfst_other_data_msg(f, size, "xxhash64", got, files$xx[i]))
-  if (!identical(integrity, "full")) return(f)
-  got <- unname(tools::md5sum(f))
-  if (!identical(got, files$md5[i])) stop(.ctfst_other_data_msg(f, size, "md5", got, files$md5[i]))
-  f
+  if (identical(integrity, "full")) {
+    got <- unname(tools::md5sum(p))
+    if (!identical(got, files$md5[i]))
+      stop(.ctfst_other_data_msg(f, size, "md5", got, files$md5[i]))
+  }
+  ok <- TRUE
+  p
 }
 
 # A region directory must match its manifest: region, dimensions, files (an old file left by a
@@ -924,7 +1054,8 @@ countTable_fst_write <- function(x, out_dir = NULL, region = "mrna", gene_ids = 
            "): rebuild it with countTable_fst_write()")
     if (!identical(integrity, "size")) {
       idx <- list(files = files, fp_blocks = if (is.null(man[["fp_blocks"]])) .CTFST_FP else man[["fp_blocks"]])
-      for (rel in files$file) .ctfst_file(d, idx, rel, integrity)
+      # a check, not a parse: the files are hashed where they lie (no snapshot to bind)
+      for (rel in files$file) .ctfst_file(d, idx, rel, integrity, snapshot = FALSE)
     }
     # exactly the files the manifest names, no more (an extra file used to be a warning)
     .ctfst_check_coverage(d, man)
@@ -1119,6 +1250,12 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
 # The metadata-keyed version served a parse of corrupt bytes after the file had been put back
 # (library A returned library C's counts for the rest of the session, at integrity = "full").
 #
+# A miss parses the three files from ONE private snapshot (.ctfst_snapshot) and keys the entry on
+# the hash of that snapshot, so the key cannot be the hash of one set of bytes while the entry
+# holds the parse of another: a review paused a read between the checks and the parse, replaced
+# libraries.fst atomically, and got library C's counts for library A - and kept getting them
+# after the original bytes were put back, because the key was the hash of the restored file.
+#
 # region and root are given because the directory may be a pending generation
 # (.ctfst_gen/<region>/<stamp>) and not the region entry itself; pending comes from
 # .ctfst_locate() and says which of those it is.
@@ -1138,24 +1275,34 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
          " while this one was being read and removed it (keep_generations) - read it again.")
   key <- paste(c(root, region, data_dir, xx), collapse = "\x1f")
   hit <- .ctfst_cache[[key]]
-  if (!is.null(hit)) {
+  # A hit is served only for the level it was parsed at: the hashes above were measured on the
+  # files as they lie, so they are the right lookup (a hit is the parse of bytes with that hash)
+  # but they are not a snapshot, and a stronger level must compare the md5 of bytes it parses.
+  # A read that asks for more than the cached parse was checked with is therefore a miss.
+  if (!is.null(hit) && .ctfst_level_rank(integrity) <= .ctfst_level_rank(hit$integrity)) {
     # A warm read checks what a cold read checks: the directory still has exactly the files the
     # manifest names, at the sizes it names (58 stats and one list.files, ~0.3 ms for a human
     # table). Without it a session that had read a region once answered from its cached index
     # while a sibling file of the same region was torn or gone.
     .ctfst_check_dir(data_dir, region, hit$manifest, hit$tx, hit$libs)
-    # the same bytes as when this was parsed (that is what the key says). The only check a weaker
-    # read may have left undone is the md5 of the two index files, so "full" makes it now.
-    if (.ctfst_level_rank(integrity) > .ctfst_level_rank(hit$integrity)) {
-      for (i in seq_along(.CTFST_INDEX_FILES))
-        .ctfst_file(data_dir, hit, .CTFST_INDEX_FILES[i], integrity,
-                    xx[match(.CTFST_INDEX_FILES[i], .CTFST_KEY_FILES)])
-      hit$integrity <- integrity
-    }
     return(hit)
   }
   .ctfst_cache_drop(root, region)
-  man <- readRDS(file.path(data_dir, "manifest.rds"))
+  # ONE immutable snapshot of the three files the mapping comes from, the manifest included.
+  # Everything below - the hashes, the md5s of "full", readRDS(), read_fst() and the cache key -
+  # is of these copies, so a file replaced between the check and the parse cannot be parsed at
+  # all, and a cached parse can only ever be keyed on the hash of the bytes it was parsed from.
+  snaps <- lapply(seq_along(.CTFST_KEY_FILES),
+                  function(i) .ctfst_snapshot(key_paths[i], .CTFST_KEY_FILES[i]))
+  names(snaps) <- .CTFST_KEY_FILES
+  on.exit(lapply(snaps, .ctfst_snap_release), add = TRUE)
+  xx <- vapply(snaps, .ctfst_xx, character(1), USE.NAMES = FALSE)
+  if (anyNA(xx))
+    stop("The fst count table in ", data_dir, " has no ",
+         paste(.CTFST_KEY_FILES[is.na(xx)], collapse = ", "), ": rebuild it with",
+         " countTable_fst_write(), or read it again.")
+  key <- paste(c(root, region, data_dir, xx), collapse = "\x1f")
+  man <- readRDS(snaps[["manifest.rds"]])
   if (!identical(man$format, "ORFik countTable_fst"))
     stop("Not an fst count table: ", file.path(data_dir, "manifest.rds"))
   if (!isTRUE(as.integer(man$version) == countTable_fst_version()))
@@ -1174,13 +1321,14 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
   val$files <- .ctfst_files_table(man)
   val$fp_blocks <- if (is.null(man[["fp_blocks"]])) .CTFST_FP else man[["fp_blocks"]]
   val$integrity <- integrity
-  # the two index files, against the manifest, with the hashes already measured for the key: the
+  # the two index files, against the manifest, on the snapshot that was hashed for the key: the
   # bytes this parse comes from are the bytes of the table the manifest describes - not merely
-  # bytes of the right size
-  for (rel in .CTFST_INDEX_FILES)
-    .ctfst_file(data_dir, val, rel, integrity, xx[match(rel, .CTFST_KEY_FILES)])
-  tx <- fst::read_fst(file.path(data_dir, "transcripts.fst"), as.data.table = TRUE)
-  libs <- fst::read_fst(file.path(data_dir, "libraries.fst"), as.data.table = TRUE)
+  # bytes of the right size, and not bytes that were there when they were hashed
+  parsed <- vapply(.CTFST_INDEX_FILES, function(rel)
+    .ctfst_file(data_dir, val, rel, integrity, xx[match(rel, .CTFST_KEY_FILES)],
+                snapshot = snaps[[rel]]), character(1))
+  tx <- fst::read_fst(parsed[["transcripts.fst"]], as.data.table = TRUE)
+  libs <- fst::read_fst(parsed[["libraries.fst"]], as.data.table = TRUE)
   .ctfst_check_dir(data_dir, region, man, tx, libs)
   val$tx <- tx; val$libs <- libs
   val$tx_pos <- stats::setNames(seq_len(nrow(tx)), tx$tx_name)
@@ -1296,13 +1444,15 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
                                    if (is.null(rows)) nrow(tx) else length(rows), 0L))
   if (!is.null(rows) && length(rows)) {
     from <- min(rows); to <- max(rows)
-    x <- fst::read_fst(.ctfst_file(d, idx, "by_library.fst", integrity), columns = cols, from = from, to = to)
+    x <- .ctfst_parse(d, idx, "by_library.fst", integrity,
+                      function(p) fst::read_fst(p, columns = cols, from = from, to = to))
     m <- matrix(unlist(x, use.names = FALSE), nrow = to - from + 1L, ncol = length(cols))
     if (!identical(rows, seq.int(from, to))) m <- m[rows - from + 1L, , drop = FALSE]
   } else if (!is.null(rows)) {
     m <- matrix(vector(man$type, 0L), 0L, length(cols))
   } else {
-    x <- fst::read_fst(.ctfst_file(d, idx, "by_library.fst", integrity), columns = cols)
+    x <- .ctfst_parse(d, idx, "by_library.fst", integrity,
+                      function(p) fst::read_fst(p, columns = cols))
     m <- matrix(unlist(x, use.names = FALSE), nrow = nrow(x), ncol = length(cols))
   }
   dimnames(m) <- NULL
@@ -1321,8 +1471,8 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
   for (i in seq_along(by_chunk)) {
     p <- by_chunk[[i]]
     cols <- unique(tx$fst_name[rows[p]])
-    x <- fst::read_fst(.ctfst_file(d, idx, file.path("by_gene", .ctfst_part(as.integer(names(by_chunk)[i]))),
-                                    integrity), columns = cols)
+    x <- .ctfst_parse(d, idx, file.path("by_gene", .ctfst_part(as.integer(names(by_chunk)[i]))),
+                      integrity, function(p) fst::read_fst(p, columns = cols))
     if (!is.null(lib_rows)) x <- x[lib_rows, , drop = FALSE]
     parts[[i]] <- x[match(tx$fst_name[rows[p]], cols)]   # libraries x transcripts (data.frame columns)
     pos[[i]] <- p
@@ -1368,10 +1518,13 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
 #' @param allow_stale logical, default FALSE: a table whose source count table changed after it
 #' was written (a rebuild that failed left the old files in place) is an error; TRUE warns instead
 #' @param integrity which md5 a read compares on top of the content check it always makes.
-#' Whatever the level, a read compares the size and the xxhash64 of the WHOLE of every file it
-#' opens with what the writer recorded (2.1 GB/s: 9 ms for a 19 MB human gene chunk), and the
-#' hash of manifest.rds, transcripts.fst and libraries.fst is also the key of the index cache, so
-#' a cached parse can only ever be served for the bytes it was parsed from. The levels add:
+#' Whatever the level, a read copies every file it parses to a private temporary file and
+#' compares the size and the xxhash64 of the WHOLE of that copy with what the writer recorded
+#' (2.1 GB/s for the hash; the copy of an 18 MB human gene chunk costs about 19 ms more), so the
+#' bytes that are checked are the bytes that are parsed - a file replaced between the check and
+#' the parse cannot be parsed at all. The hash of manifest.rds, transcripts.fst and libraries.fst
+#' is also the key of the index cache, so a cached parse can only ever be served for the bytes it
+#' was parsed from. The levels add:
 #' \itemize{
 #'   \item "size": no md5 (the name is historical - the content is hashed whole at this level
 #'     too); the cheapest read that is still content-checked
@@ -1384,13 +1537,20 @@ countTable_fst_regions <- function(df, regions = c("mrna", "leaders", "cds", "tr
 #' }
 #' Set another default with \code{options(ORFik.ctfst_integrity = ...)}.
 #' \code{\link{countTable_fst_verify}} checks every file of a table at once, which is what to run
-#' before a table is published or copied.
+#' before a table is published or copied (it hashes the files where they lie: it parses nothing).
+#'
+#' The private copies are made in \code{tempdir()}, or in
+#' \code{options(ORFik.ctfst_snapshot_dir = )}, which must have room for the largest file a read
+#' opens (one gene chunk, or the whole column file of a library-layout read), and they are
+#' removed as soon as the file has been parsed. \code{options(ORFik.ctfst_snapshot = FALSE)}
+#' parses the files where they lie, as before: it saves the copy, and it is only safe for a table
+#' that no build can replace while it is being read.
 #'
 #' What a read can see while a build of the same region runs: readers take no lock and never
 #' rename anything, and a publish is one \code{rename()} of the region entry, so a reader
 #' resolves either the whole old or the whole new generation and every file of one read comes
-#' from the directory it resolved at the start, each checked against the manifest of THAT
-#' directory. Two things a concurrent build can do to a read in progress: remove the generation
+#' from the directory it resolved at the start, each copied, checked against the manifest of THAT
+#' directory and parsed from the copy. Two things a concurrent build can do to a read in progress: remove the generation
 #' it resolved (only when more than \code{keep_generations} writes land during one read), and
 #' leave the region entry missing for the moment of a first swap over a plain directory. Both
 #' end as an error naming the file or the swap - never as counts mixed from two generations, and
