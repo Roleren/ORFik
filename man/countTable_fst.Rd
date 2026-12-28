@@ -70,12 +70,26 @@ Set another default with \code{options(ORFik.ctfst_integrity = ...)}.
 \code{\link{countTable_fst_verify}} checks every file of a table at once, which is what to run
 before a table is published or copied (it hashes the files where they lie: it parses nothing).
 
-The private copies are made in \code{tempdir()}, or in
-\code{options(ORFik.ctfst_snapshot_dir = )}, which must have room for the largest file a read
-opens (one gene chunk, or the whole column file of a library-layout read), and they are
-removed as soon as the file has been parsed. \code{options(ORFik.ctfst_snapshot = FALSE)}
-parses the files where they lie, as before: it saves the copy, and it is only safe for a table
-that no build can replace while it is being read.
+The private copies are made beside the table, on the drive that already holds it:
+\code{<parent of path>/.ORFik_ctfst_snapshots_<user>} (never \code{tempdir()} or \code{/tmp},
+which on a shared machine is the OS's disk - a library-layout read copies about a gigabyte).
+\code{options(ORFik.ctfst_snapshot_dir = )} or the environment variable
+\code{ORFIK_CTFST_SNAPSHOT_DIR} put them somewhere else; that directory, and its parent, must
+be private (a parent that is group- or world-writable without the sticky bit is refused: anyone
+who may rename there could substitute the copy between the hash and the parse), and it must
+have room for the largest file a read opens (one gene chunk, or the whole column file of a
+library-layout read). A directory that is missing, not private or full is an error naming it
+and what to set; a read never falls back to \code{/tmp}.
+
+A copy is removed as soon as its file has been parsed, error or not. A reader that is KILLED
+leaves one behind: its name carries the pid that made it, and the next read of the same table
+by the same user removes it once that pid is gone and it is at least five minutes old. A copy
+of a live reader, of another user, or any other file in the directory is never touched.
+
+\code{options(ORFik.ctfst_snapshot = FALSE)} parses the files where they lie, as before: it
+saves the copy, and it is only safe for a table that no build can replace while it is being
+read. The mode is part of the index cache key, so a parse made with snapshots off can never
+answer a read made with them on (and the other way round).
 
 What a read can see while a build of the same region runs: readers take no lock and never
 rename anything, and a publish is one \code{rename()} of the region entry, so a reader

@@ -1,3 +1,48 @@
+ORFik 1.29.51
+=============
+
+    o countTable_fst(): the snapshot of a read is isolated, owned and on
+      the table's own drive (the seventh review's four changes).
+      - the index cache is keyed on the snapshot MODE as well as on the
+        content of the three files the mapping comes from. With
+        options(ORFik.ctfst_snapshot = FALSE) the review swapped
+        libraries.fst after the digest checks and got library 7 for
+        library 1; restoring the bytes and turning snapshots back ON
+        still gave 7 at integrity = "full", because the poisoned entry
+        stayed in the cache. A parse made where the files lie can now
+        never answer a read that parses from its own copy, in either
+        direction.
+      - the sweep that removes copies a killed reader left behind takes
+        only the ones this user owns and nobody is using: the name of a
+        copy carries the pid that made it, a copy this process holds is
+        registered as it is created, and a directory of a LIVE pid, of
+        another user, or with a name a read does not write is never
+        touched (the sweep deleted another reader's live copy aged 305 s
+        and an unrelated file called snapnotes). A copy of a pid that is
+        gone is removed by the next read of the same user after five
+        minutes - the default directory is per table, not per tempdir(),
+        so a later session is such a reader. A failed read no longer
+        leaks the copies it had already made (a full disk left
+        manifest.rds behind).
+      - the snapshot directory must be private and so must its parent: a
+        parent that is group- or world-writable without the sticky bit is
+        refused (another user who may rename there could substitute the
+        directory between the hash and the parse), and every chmod is
+        checked - a mode that did not take effect (a umask that takes the
+        owner's own bits away, a filesystem that ignores permissions) is
+        an error saying what to set, not a snapshot.
+      - the copies are no longer made in tempdir(). They are made beside
+        the table, on the drive that already holds it, in
+        <parent of path>/.ORFik_ctfst_snapshots_<user>, because /, /tmp
+        and every R tempdir() are shared with the OS and every container
+        on the servers these tables are built for, and a read copies up
+        to a gigabyte (two readers measured 2.2 GB). This follows what
+        massiveNGSpipe already does for scratch (beside the output, on
+        the data drives). options(ORFik.ctfst_snapshot_dir = ) and the
+        environment variable ORFIK_CTFST_SNAPSHOT_DIR override it; a
+        directory that is missing, not private or full is an error naming
+        it and what to set, never a fall back to /tmp.
+
 ORFik 1.29.50
 =============
 

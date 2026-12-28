@@ -1098,3 +1098,150 @@ test_that("a file the manifest names twice is an error on read, not only in veri
   expect_identical(countTable_fst(dir, "mrna"), x$m)
 })
 
+test_that("the index cache is isolated by snapshot mode (an entry made without them is never served)", {
+  x <- ct_toy()
+  dir <- tempfile("ctfst"); countTable_fst_write(x$se, dir, "mrna", gene_ids = x$genes)
+  ORFik:::.ctfst_cache_drop(dir, "mrna")
+  keys <- function() grep(basename(dir), ls(ORFik:::.ctfst_cache), value = TRUE, fixed = TRUE)
+  old <- options(ORFik.ctfst_snapshot = FALSE)
+  on.exit(options(old), add = TRUE)
+  expect_identical(countTable_fst(dir, "mrna", layout = "library", integrity = "full"), x$m)
+  expect_length(keys(), 1L)
+  expect_true(grepl("\x1fnosnapshot\x1f", keys(), fixed = TRUE))
+  # imitate what the race did: the entry holds the parse of other bytes than the ones on disk now
+  val <- get(keys(), envir = ORFik:::.ctfst_cache)
+  val$libs <- val$libs[rev(seq_len(nrow(val$libs))), ]
+  expect_false(identical(countTable_fst(dir, "mrna", layout = "library", integrity = "full"), x$m))
+  # with snapshots on it is a MISS, whatever the hashes of the files say: the poisoned entry
+  # (review 7: library 7 for library 1, at integrity "full", after the bytes had been restored)
+  # was parsed where the files lie and can never answer a read that parses from its own copy
+  options(ORFik.ctfst_snapshot = TRUE)
+  expect_identical(countTable_fst(dir, "mrna", layout = "library", integrity = "full"), x$m)
+  expect_length(keys(), 1L)
+  expect_true(grepl("\x1fsnapshot\x1f", keys(), fixed = TRUE))
+  expect_identical(ORFik:::.ctfst_index(normalizePath(file.path(dir, Sys.readlink(file.path(dir, "mrna")))),
+                                        "mrna", dir, "full")$snapshots, "snapshot")
+  # and the other way round: the snapshot entry does not answer a read with snapshots off either
+  options(ORFik.ctfst_snapshot = FALSE)
+  expect_identical(countTable_fst(dir, "mrna", layout = "library", integrity = "full"), x$m)
+  expect_true(grepl("\x1fnosnapshot\x1f", keys(), fixed = TRUE))
+})
+
+test_that("the snapshot sweep takes only this user's finished copies, never a live or foreign one", {
+  skip_on_os("windows")
+  sd <- tempfile("snapdir"); dir.create(sd, mode = "0700")
+  old <- options(ORFik.ctfst_snapshot_dir = sd, ORFik.ctfst_snapshot = TRUE)
+  on.exit(options(old), add = TRUE)
+  src <- tempfile(); writeLines("x", src)
+  live <- ORFik:::.ctfst_snapshot(src)
+  unrelated <- file.path(sd, "snapnotes"); file.create(unrelated)      # not a snapshot at all
+  mine <- file.path(sd, paste0("ORFik_ctfst_snap_", Sys.getpid(), "_deadbeef")); dir.create(mine)
+  alive <- file.path(sd, "ORFik_ctfst_snap_1_deadbeef"); dir.create(alive)   # pid 1 is running
+  dead_pid <- 4194300L
+  skip_if(dir.exists(file.path("/proc", dead_pid)), "pid 4194300 exists here")
+  dead <- file.path(sd, paste0("ORFik_ctfst_snap_", dead_pid, "_deadbeef")); dir.create(dead)
+  Sys.setFileTime(c(dirname(live), unrelated, mine, alive, dead), Sys.time() - 400)
+  expect_equal(ORFik:::.ctfst_snap_sweep(sd), 2L)      # mine (not held) and the dead pid's
+  expect_true(file.exists(live))        # this read is holding it, 400 s old or not
+  expect_true(file.exists(unrelated))   # a file whose name merely starts with "snap"
+  expect_true(dir.exists(alive))        # another reader that is still running
+  expect_false(dir.exists(mine))
+  expect_false(dir.exists(dead))
+  # a young copy of this process is never swept either
+  young <- file.path(sd, paste0("ORFik_ctfst_snap_", Sys.getpid(), "_cafe1234")); dir.create(young)
+  expect_equal(ORFik:::.ctfst_snap_sweep(sd), 0L)
+  expect_true(dir.exists(young))
+  ORFik:::.ctfst_snap_release(live)
+  expect_false(dir.exists(attr(live, "snapshot_dir")))
+  # a read that fails part way leaves nothing behind (its copies are registered as they are made)
+  x <- ct_toy()
+  dir <- tempfile("ctfst"); countTable_fst_write(x$se, dir, "mrna", gene_ids = x$genes)
+  gen <- file.path(dir, Sys.readlink(file.path(dir, "mrna")))
+  file.rename(file.path(gen, "libraries.fst"), file.path(gen, "libraries.hidden"))
+  unlink(list.files(sd, full.names = TRUE, all.files = TRUE, no.. = TRUE), recursive = TRUE)
+  expect_error(countTable_fst(dir, "mrna", layout = "library"))
+  expect_equal(length(list.files(sd, all.files = TRUE, no.. = TRUE)), 0L)
+  file.rename(file.path(gen, "libraries.hidden"), file.path(gen, "libraries.fst"))
+  # the same when the copying itself fails half way through (simulated exhaustion left
+  # manifest.rds behind: the cleanup was registered only after all three copies had been made)
+  ns <- asNamespace("ORFik"); real <- ORFik:::.ctfst_snapshot; calls <- 0L
+  fake <- function(path, rel = basename(path), near = NULL) {
+    calls <<- calls + 1L
+    if (calls == 3L) stop("no space left on device (simulated)")
+    real(path, rel, near)
+  }
+  locked <- bindingIsLocked(".ctfst_snapshot", ns)
+  if (locked) unlockBinding(".ctfst_snapshot", ns)
+  on.exit({
+    assign(".ctfst_snapshot", real, envir = ns)
+    if (locked) lockBinding(".ctfst_snapshot", ns)
+  }, add = TRUE)
+  assign(".ctfst_snapshot", fake, envir = ns)
+  ORFik:::.ctfst_cache_drop(dir, "mrna")
+  expect_error(countTable_fst(dir, "mrna", layout = "library"), "no space left on device")
+  expect_equal(calls, 3L)
+  expect_equal(length(list.files(sd, all.files = TRUE, no.. = TRUE)), 0L)   # not manifest.rds
+})
+
+test_that("a snapshot directory must be private, with a parent nobody else may rename in", {
+  skip_on_os("windows")
+  parent <- tempfile("snapparent"); dir.create(parent)
+  sd <- file.path(parent, "snaps")
+  old <- options(ORFik.ctfst_snapshot_dir = sd, ORFik.ctfst_snapshot = TRUE)
+  on.exit(options(old), add = TRUE)
+  src <- tempfile(); writeLines("x", src)
+  Sys.chmod(parent, "0777", use_umask = FALSE)
+  expect_error(ORFik:::.ctfst_snapshot(src), "world-writable without the sticky bit")
+  Sys.chmod(parent, "1777", use_umask = FALSE)     # sticky: only the owner may rename there
+  p <- ORFik:::.ctfst_snapshot(src)
+  expect_true(startsWith(normalizePath(p), normalizePath(sd)))
+  # the copy and its directory really have the modes the read relies on
+  expect_true(ORFik:::.ctfst_mode_is(p, 256L))                     # 0400
+  expect_true(ORFik:::.ctfst_mode_is(dirname(p), 320L))            # 0500
+  ORFik:::.ctfst_snap_release(p)
+  Sys.chmod(parent, "0700", use_umask = FALSE)
+  expect_true(startsWith(normalizePath(ORFik:::.ctfst_snap_root()), normalizePath(sd)))
+  expect_true(ORFik:::.ctfst_mode_is(sd, 448L))                    # 0700, made by the read itself
+  # a directory this read did not make is checked, not chmodded: a mode anyone else can use, or
+  # one its owner cannot write into, is an error saying what to set
+  Sys.chmod(sd, "0777", use_umask = FALSE)
+  expect_error(ORFik:::.ctfst_snap_root(), "cannot be used")
+  expect_false(ORFik:::.ctfst_mode_is(sd, 448L))                   # untouched by the refusal
+  Sys.chmod(sd, "0770", use_umask = FALSE)      # a group that may write there may substitute it
+  expect_error(ORFik:::.ctfst_snap_root(), "cannot be used")
+  Sys.chmod(sd, "0500", use_umask = FALSE)      # and the owner has to be able to write
+  expect_error(ORFik:::.ctfst_snap_root(), "cannot be used")
+  Sys.chmod(sd, "0755", use_umask = FALSE)      # readable by others is not an integrity problem
+  expect_true(startsWith(normalizePath(ORFik:::.ctfst_snap_root()), normalizePath(sd)))
+  Sys.chmod(sd, "0700", use_umask = FALSE)
+  expect_true(startsWith(normalizePath(ORFik:::.ctfst_snap_root()), normalizePath(sd)))
+  # and a mode that cannot be set at all is an error naming what to do, not a snapshot
+  expect_error(ORFik:::.ctfst_snap_force_mode(src, "0400", 448L, "a test file"),
+               "Could not set the permissions")
+})
+
+test_that("snapshots default to the table's own drive and never to /tmp or tempdir()", {
+  x <- ct_toy()
+  store <- tempfile("ctfst_store"); dir.create(store)
+  dir <- file.path(store, "countTable_fst")
+  countTable_fst_write(x$se, dir, "mrna", gene_ids = x$genes)
+  old <- options(ORFik.ctfst_snapshot_dir = NULL, ORFik.ctfst_snapshot = TRUE)
+  on.exit(options(old), add = TRUE)
+  beside <- file.path(store, paste0(".ORFik_ctfst_snapshots_", Sys.info()[["user"]]))
+  expect_identical(ORFik:::.ctfst_snap_default_dir(dir), beside)
+  expect_identical(countTable_fst(dir, "mrna", layout = "library"), x$m)
+  expect_true(dir.exists(beside))                    # beside the table, on its own drive
+  expect_equal(length(list.files(beside, all.files = TRUE, no.. = TRUE)), 0L)
+  expect_false(dir.exists(file.path(tempdir(), "ctfst_snapshots")))   # the old default is gone
+  # a directory that cannot be used is an error naming it, never a fall back to /tmp
+  options(ORFik.ctfst_snapshot_dir = file.path(tempfile("no_such_parent"), "snaps"))
+  expect_error(countTable_fst(dir, "mrna", layout = "library"), "does not exist")
+  ORFik:::.ctfst_cache_drop(dir, "mrna")
+  # the environment variable is the other way to set it
+  options(ORFik.ctfst_snapshot_dir = NULL)
+  sd <- tempfile("snapenv"); dir.create(sd, mode = "0700")
+  withr::with_envvar(c(ORFIK_CTFST_SNAPSHOT_DIR = sd), {
+    expect_identical(normalizePath(ORFik:::.ctfst_snap_root(dir)), normalizePath(sd))
+    expect_identical(countTable_fst(dir, "mrna", layout = "library"), x$m)
+  })
+})
