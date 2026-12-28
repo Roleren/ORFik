@@ -1,7 +1,7 @@
 Package: ORFik
 Type: Package
 Title: Open Reading Frames in Genomics
-Version: 1.29.47
+Version: 1.29.48
 Encoding: UTF-8
 Authors@R: c(
   person(given = "Haakon", family = "Tjeldnes", email = "hauken_heyken@hotmail.com", role = c("aut", "cre", "dtc"), 
@@ -65,6 +65,7 @@ Imports:
 RoxygenNote: 7.3.3
 Suggests:
   callr,
+  stringi,
   testthat,
   rmarkdown,
   knitr,

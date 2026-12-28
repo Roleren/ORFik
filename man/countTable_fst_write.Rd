@@ -61,7 +61,7 @@ Counts, row names, column names and the atomic colData columns are kept exactly;
 back with \code{\link{countTable_fst}}.
 }
 \details{
-Each write (and each \code{\link{countTable_fst_append}}) builds a new generation under
+Each write builds a new generation under
 \code{<out_dir>/.ctfst_gen/<region>/} and publishes it with a single \code{rename()} of
 \code{<out_dir>/<region>}, the symlink every reader resolves, so a reader finds either the old
 or the new table and never a missing one, whenever the writer dies. The generation before the

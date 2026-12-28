@@ -61,8 +61,8 @@ checked against the manifest:
   \item "full": md5 of every whole file the read opens, index files included
 }
 Set another default with \code{options(ORFik.ctfst_integrity = ...)}.
-\code{\link{countTable_fst_verify}} checks every file of a table at once, and
-\code{\link{countTable_fst_append}} verifies the whole table before it appends.}
+\code{\link{countTable_fst_verify}} checks every file of a table at once, which is what to run
+before a table is published or copied.}
 }
 \value{
 see type. Rows in query order (genes: their transcripts in table order), all rows when

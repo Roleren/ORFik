@@ -103,19 +103,23 @@ test_that("countTable_fst_regions converts a folder of qs tables; QC folder reso
   expect_identical(countTable_fst_index(qc, "cds", "manifest")$source$path, normalizePath(file.path(qc, "countTable_cds.qs")))
 })
 
-test_that("countTable_fst_append adds libraries in place (fst fork)", {
-  skip_if_not(all(c("append_rows_fst", "append_columns_fst") %in% getNamespaceExports("fst")))
+test_that("countTable_fst_append() is disabled and names the rebuild instead", {
   x <- ct_toy()
   dir <- tempfile("ctfst")
   countTable_fst_write(x$se[, 1:3], dir, "mrna", gene_ids = x$genes, chunk_size = 2L)
-  new <- x$se[7:1, 4:5]   # rows in another order: matched by name
-  countTable_fst_append(dir, "mrna", new)
-  expect_identical(countTable_fst(dir, "mrna"), x$m)
-  expect_identical(countTable_fst(dir, "mrna", layout = "gene"), x$m)
-  expect_identical(countTable_fst(dir, "mrna", genes = "g3", libraries = "SRR105"), x$m[4:6, 5, drop = FALSE])
+  new <- x$se[7:1, 4:5]   # rows in another order: a rebuild matches them by name
+  expect_error(countTable_fst_append(dir, "mrna", new), "disabled")
+  expect_error(countTable_fst_append(dir, "mrna", new), "countTable_fst_write")
+  # nothing was touched: adding libraries means rewriting the region from the count table
+  expect_identical(countTable_fst(dir, "mrna"), x$m[, 1:3])
+  expect_equal(countTable_fst_index(dir, "mrna", "manifest")$n_libraries, 3L)
+  countTable_fst_write(x$se[c(7:1), ], dir, "mrna", gene_ids = x$genes[7:1], chunk_size = 2L)
+  expect_identical(countTable_fst(dir, "mrna"), x$m[7:1, ])
+  expect_identical(countTable_fst(dir, "mrna", layout = "gene"), x$m[7:1, ])
+  expect_identical(countTable_fst(dir, "mrna", genes = "g3", libraries = "SRR105"),
+                   x$m[6:4, 5, drop = FALSE])
   expect_identical(countTable_fst_index(dir, "mrna", "libraries")$Run, x$se$Run)
   expect_equal(countTable_fst_index(dir, "mrna", "manifest")$n_libraries, 5L)
-  expect_error(countTable_fst_append(dir, "mrna", x$m[1:3, 1:2]), "exactly the table's transcripts")
 })
 
 test_that("many-gene queries (split index) equal few-gene queries", {
@@ -192,36 +196,20 @@ test_that("empty selections give empty results, like an empty gene selection", {
   expect_equal(dim(countTable_fst(dir, "cds", libraries = character(0), type = "data.table")), c(0L, 0L))
 })
 
-test_that("appends are atomic, refuse libraries the table has, and a torn file is an error", {
-  skip_if_not(all(c("append_rows_fst", "append_columns_fst") %in% getNamespaceExports("fst")))
+test_that("a truncated file is an error on read, not a wrong answer", {
   x <- ct_toy()
   dir <- tempfile("ctfst")
-  countTable_fst_write(x$se[, 1:3], dir, "mrna", gene_ids = x$genes, chunk_size = 2L)
-  countTable_fst_append(dir, "mrna", x$se[, 4:5])
+  countTable_fst_write(x$se, dir, "mrna", gene_ids = x$genes, chunk_size = 2L)
   expect_identical(countTable_fst(dir, "mrna"), x$m)
-  expect_true(isTRUE(countTable_fst_index(dir, "mrna", "manifest")$requires_fst_fork))
-  # the same libraries again: refused, and the table is untouched
-  expect_error(countTable_fst_append(dir, "mrna", x$se[, 4:5]), "already has")
-  expect_error(countTable_fst_append(dir, "mrna", x$se[, 5, drop = FALSE]), "already has")
-  expect_identical(countTable_fst(dir, "mrna"), x$m)
-  expect_equal(countTable_fst_index(dir, "mrna", "manifest")$n_libraries, 5L)
   expect_identical(sort(list.files(dir, all.files = TRUE, no.. = TRUE)),
                    c(".ctfst_gen", ".mrna.wlock", "mrna"))
-  # the same library twice within one append
-  dup <- x$se[, c(1, 1)]
-  dir2 <- tempfile("ctfst")
-  countTable_fst_write(x$se[, 2:5], dir2, "mrna", gene_ids = x$genes, chunk_size = 2L)
-  expect_error(countTable_fst_append(dir2, "mrna", dup), "repeat|already has")
-  expect_identical(countTable_fst(dir2, "mrna"), x$m[, 2:5])
-  # an interrupted append leaves a torn file: an error on read, not a wrong answer
+  # a write that was killed leaves a torn file: an error on read, not a wrong answer
   p <- list.files(file.path(dir, "mrna", "by_gene"), full.names = TRUE)[1]
   con <- file(p, "r+b"); truncate(con, file.size(p) - 20); close(con)
   expect_error(countTable_fst(dir, "mrna", genes = "g1"), "incomplete or changed")
   # the library layout was not touched, so what it returns is still the table's own data;
   # the next time the index is read (a new session) the whole table is refused
   expect_identical(countTable_fst(dir, "mrna", layout = "library"), x$m)
-  extra <- x$m[, 1, drop = FALSE]; colnames(extra) <- "RFP_new"
-  expect_error(countTable_fst_append(dir, "mrna", extra), "incomplete or changed")
   Sys.setFileTime(file.path(dir, "mrna", "manifest.rds"), Sys.time() + 1)
   expect_error(countTable_fst(dir, "mrna", layout = "library"), "incomplete or changed")
   expect_error(countTable_fst_index(dir, "mrna", "libraries"), "incomplete or changed")
@@ -313,47 +301,40 @@ test_that("integer boundary values round trip exactly", {
 
 # --- round 2: the three findings of the re-review ------------------------------------------------
 
-test_that("an append is refused unless the library key is complete and unique on both sides", {
-  x <- ct_toy()
-  dir <- tempfile("ctfst")
-  countTable_fst_write(x$se[, 1:3], dir, "mrna", gene_ids = x$genes)
-  # a new library without a Run next to one with a Run: no key covers every library, and the Run
-  # of the one that has it is already in the table (the mixed case that slipped past the check)
-  mixed <- x$se[, c(1, 4)]
-  SummarizedExperiment::colData(mixed)$Run <- c(x$se$Run[1], NA)
-  expect_error(countTable_fst_append(dir, "mrna", mixed), "complete unique key")
-  expect_error(countTable_fst_append(dir, "mrna", mixed), "row\\(s\\) 2")
-  expect_identical(countTable_fst(dir, "mrna"), x$m[, 1:3])
-  expect_equal(countTable_fst_index(dir, "mrna", "manifest")$n_libraries, 3L)
+test_that("the library key of an append must be complete and unique on both sides", {
+  # countTable_fst_append() is disabled (see its documentation). The key check an append has to
+  # pass before it may write anything is kept and tested here directly: any future append stands
+  # or falls with it, and the read path resolves identifiers by the same normalised keys.
+  K <- ORFik:::.ctfst_append_key
+  libs <- data.table::data.table(colname = c("RFP_r1", "RFP_r2", "RFP_r3"),
+                                 fst_name = c("SRR101", "SRR102", "SRR103"),
+                                 Run = c("SRR101", "SRR102", "SRR103"))
+  # a new library without a Run next to one with a Run: no key covers every library (the mixed
+  # case that slipped past the check), and the Run of the one that has it is already in the table
+  mixed <- data.table::data.table(colname = c("a", "b"), Run = c("SRR101", NA))
+  expect_error(K(libs, mixed), "complete unique key")
+  expect_error(K(libs, mixed), "row\\(s\\) 2")
   # an empty Run is as bad as NA
-  empty <- x$se[, 4:5]
-  SummarizedExperiment::colData(empty)$Run <- c("SRR900", "")
-  expect_error(countTable_fst_append(dir, "mrna", empty), "no usable Run \\(row\\(s\\) 2\\)")
+  expect_error(K(libs, data.table::data.table(colname = c("a", "b"), Run = c("SRR900", ""))),
+               "no usable Run \\(row\\(s\\) 2\\)")
   # a Run repeated inside one append
-  dup <- x$se[, 4:5]
-  SummarizedExperiment::colData(dup)$Run <- c("SRR999", "SRR999")
-  expect_error(countTable_fst_append(dir, "mrna", dup), "repeat Run 'SRR999' \\(row\\(s\\) 1, 2\\)")
+  expect_error(K(libs, data.table::data.table(colname = c("a", "b"), Run = c("SRR999", "SRR999"))),
+               "repeat Run 'SRR999' \\(row\\(s\\) 1, 2\\)")
   # a library the table already has: the new row and the library it hits are named
-  expect_error(countTable_fst_append(dir, "mrna", x$se[, 3:4]),
+  expect_error(K(libs, data.table::data.table(colname = "a", Run = "SRR103")),
                "already has 1 of these libraries \\(Run SRR103: new row 1 = library 3\\)")
   # a table whose own Run column is not a key cannot be appended to at all
-  bad_se <- x$se[, 1:3]
-  SummarizedExperiment::colData(bad_se)$Run <- c("SRR1", NA, "SRR1")
-  dir2 <- tempfile("ctfst")
-  expect_warning(countTable_fst_write(bad_se, dir2, "mrna"), "not a unique library key")
-  expect_error(countTable_fst_append(dir2, "mrna", x$se[, 4, drop = FALSE]),
+  bad <- data.table::copy(libs); bad[, Run := c("SRR1", NA, "SRR1")]
+  expect_error(K(bad, data.table::data.table(colname = "a", Run = "SRR9")),
                "libraries of the table have no usable Run")
-  # the good append still goes through and the Run key stays total
-  countTable_fst_append(dir, "mrna", x$se[, 4:5])
-  expect_identical(countTable_fst(dir, "mrna"), x$m)
-  expect_true(countTable_fst_index(dir, "mrna", "manifest")$run_key)
-  expect_identical(countTable_fst(dir, "mrna", libraries = "SRR101"), x$m[, 1, drop = FALSE])
-  # tables without a Run column are keyed by column label, as before
-  dir3 <- tempfile("ctfst")
-  countTable_fst_write(x$m[, 3:4], dir3, "mrna")
-  countTable_fst_append(dir3, "mrna", x$m[, 5, drop = FALSE])
-  expect_identical(countTable_fst(dir3, "mrna"), x$m[, 3:5])
-  expect_error(countTable_fst_append(dir3, "mrna", x$m[, 5, drop = FALSE]), "already has")
+  # a complete, unique key on both sides passes
+  k <- K(libs, data.table::data.table(colname = "a", Run = "SRR104"))
+  expect_identical(k$what, "Run"); expect_true(k$use_run)
+  expect_identical(k$key_new, "SRR104")
+  # no Run column on either side: the column label is the key
+  nolibs <- data.table::data.table(colname = c("c1", "c2"), fst_name = c("c1", "c2"))
+  expect_identical(K(nolibs, data.table::data.table(colname = "c3"))$what, "column name")
+  expect_error(K(nolibs, data.table::data.table(colname = "c2")), "already has")
 })
 
 test_that("generations are published with one rename and an interrupted swap is recovered", {
@@ -538,7 +519,7 @@ ct_plain_copy <- function(region_dir) {
   p
 }
 
-test_that("an append onto a table that fails verification is refused, never certified", {
+test_that("a table that fails verification is refused by every write path", {
   x <- ct_toy()
   dir <- tempfile("ctfst"); dir2 <- tempfile("ctfst")
   countTable_fst_write(x$se, dir, "mrna", gene_ids = x$genes, compress = 0)
@@ -551,28 +532,25 @@ test_that("an append onto a table that fails verification is refused, never cert
   expect_error(countTable_fst_verify(dir, "mrna"), "do not match its manifest")
   new_lib <- x$se[, 1, drop = FALSE]
   SummarizedExperiment::colData(new_lib)$Run <- "SRR999"
-  # before the fix this append succeeded and its new manifest certified the swapped file
-  expect_error(countTable_fst_append(dir, "mrna", new_lib), "does not match its manifest")
-  expect_error(countTable_fst_append(dir, "mrna", new_lib), "no libraries may be appended")
+  # an append used to succeed here and its new manifest then certified the swapped file. There is
+  # no append any more: the only way to change a table is to write the whole region.
+  expect_error(countTable_fst_append(dir, "mrna", new_lib), "disabled")
+  expect_error(countTable_fst_append(dir, "mrna", new_lib, verify = "none"), "disabled")
+  expect_error(countTable_fst_append(dir, "mrna", new_lib, verify = "size"), "disabled")
   expect_equal(countTable_fst_index(dir, "mrna", "manifest")$n_libraries, 5L)
   expect_error(countTable_fst_verify(dir, "mrna"), "do not match its manifest")
-  # the weaker levels do not hide it either (size is the one that cannot see it, by definition)
-  expect_error(countTable_fst_append(dir, "mrna", new_lib, verify = "partial"), "does not match")
-  # verify = "none" is the only way through, and it warns that nothing was checked
-  expect_warning(countTable_fst_append(dir, "mrna", new_lib, verify = "none"), "NOT verified")
-  # a healthy table appends as before, and the manifest records what was verified
-  countTable_fst_append(dir2, "mrna", new_lib)
-  man <- countTable_fst_index(dir2, "mrna", "manifest")
-  expect_equal(man$n_libraries, 6L)
-  expect_identical(man$integrity_checked$level, "full")
-  expect_true(all(countTable_fst_verify(dir2, "mrna")$content_ok))
-  # a table without digests cannot be verified, so it cannot be appended to either
+  # a rewrite of the region replaces the corrupt generation, and it verifies clean afterwards
+  countTable_fst_write(x$se, dir, "mrna", gene_ids = x$genes, compress = 0)
+  expect_true(all(countTable_fst_verify(dir, "mrna")$content_ok))
+  expect_identical(countTable_fst(dir, "mrna", integrity = "full"), x$m)
+  # a table without digests cannot be verified above "size" at all
   gen <- file.path(dir2, Sys.readlink(file.path(dir2, "mrna")))
   mf <- readRDS(file.path(gen, "manifest.rds")); mf$files$md5 <- NULL; mf$files$fp <- NULL
   saveRDS(mf, file.path(gen, "manifest.rds"))
-  new_lib2 <- x$se[, 2, drop = FALSE]
-  SummarizedExperiment::colData(new_lib2)$Run <- "SRR998"
-  expect_error(countTable_fst_append(dir2, "mrna", new_lib2), "before file digests were recorded")
+  expect_error(countTable_fst_verify(dir2, "mrna"), "before file digests were recorded")
+  expect_error(countTable_fst_verify(dir2, "mrna", integrity = "partial"),
+               "before file digests were recorded")
+  expect_identical(countTable_fst(dir2, "mrna"), x$m[, 5:1])
 })
 
 test_that("integrity = 'full' covers the index files, and 'partial' says what it left out", {
@@ -678,34 +656,49 @@ test_that("the writer lock is a real OS lock: one holder, released when the owne
 })
 
 test_that("library keys are normalised, and a label that shadows a Run is refused", {
+  # the checks of the (disabled) append, tested directly; see the key test above
+  K <- ORFik:::.ctfst_append_key; S <- ORFik:::.ctfst_check_shadowing
+  libs <- data.table::data.table(colname = c("lib_X", "lib_Y", "lib_Z"),
+                                 fst_name = c("X", "Y", "Z"), Run = c("X", "Y", "Z"))
+  one <- function(run, label = paste0("lib_", run))
+    data.table::data.table(colname = label, fst_name = label, Run = run)
+  # a space, a padded key and the words that stand for a missing value are not new libraries
+  for (r in c(" ", "   ", "NA", "na", "NULL", "n/a", "\u00a0"))
+    expect_error(K(libs, one(r)), "no usable Run", label = r)
+  # the same key written with padding, in another case, with a trailing dot or in another Unicode
+  # form is the library the table already has, never a new one
+  expect_error(K(libs, one("X ")), "already has 1 of these libraries")
+  expect_error(K(libs, one(" X")), "already has 1 of these libraries")
+  expect_error(K(libs, one("X\u00a0")), "already has 1 of these libraries")
+  for (r in c("x", "X.", "X..", "\uff38"))
+    expect_error(K(libs, one(r)), "only in case, spacing, trailing dots or Unicode form", label = r)
+  acc <- data.table::copy(libs); acc[, Run := c("caf\u00e9", "Y", "Z")]
+  expect_error(K(acc, one("cafe\u0301")), "only in case, spacing, trailing dots or Unicode form")
+  expect_error(K(acc, one("CAF\u00c9")), "only in case, spacing, trailing dots or Unicode form")
+  # two new libraries whose keys differ only in such a way are refused as well
+  expect_error(K(libs, data.table::data.table(colname = c("a", "b"), Run = c("W", "w"))),
+               "only in case, spacing, trailing dots or Unicode form")
+  # a column label that is another library's Run would shadow it, in any case or form
+  expect_error(S(libs, one("Q", label = "X")), "name two libraries")
+  expect_error(S(libs, one("Q", label = "x")), "name two libraries")
+  expect_error(S(libs, one("Q", label = "X.")), "name two libraries")
+  # and a new library's Run that is an existing column label shadows that one
+  expect_error(S(libs, one("lib_Y")), "name two libraries")
+  expect_error(S(libs, one("LIB_Y")), "name two libraries")
+  # an honest new library passes both
+  expect_silent(K(libs, one("W")))
+  expect_true(S(libs, one("W")))
+  # the same strings are refused as identifiers of a read
   x <- ct_toy(n_lib = 3L)
   dir <- tempfile("ctfst")
   se <- x$se
   SummarizedExperiment::colData(se)$Run <- c("X", "Y", "Z")
   countTable_fst_write(se, dir, "mrna", gene_ids = x$genes)
-  one <- function(run, label = paste0("lib_", run)) {
-    m1 <- x$m[, 1, drop = FALSE]; colnames(m1) <- label
-    SummarizedExperiment::SummarizedExperiment(assays = list(counts = m1),
-      colData = S4Vectors::DataFrame(Run = run))
-  }
-  # a space, a padded key and the words that stand for a missing value are not new libraries
-  for (r in c(" ", "   ", "NA", "na", "NULL", "n/a")) {
-    expect_error(countTable_fst_append(dir, "mrna", one(r)), "no usable Run", label = r)
-  }
-  expect_error(countTable_fst_append(dir, "mrna", one("X ")), "already has 1 of these libraries")
-  expect_error(countTable_fst_append(dir, "mrna", one(" X")), "already has 1 of these libraries")
-  expect_error(countTable_fst_append(dir, "mrna", one("x")), "differs only in case")
-  # a column label that is another library's Run would shadow it
-  expect_error(countTable_fst_append(dir, "mrna", one("Q", label = "X")), "name two libraries")
-  # nothing of that was appended
-  expect_equal(countTable_fst_index(dir, "mrna", "manifest")$n_libraries, 3L)
   expect_identical(countTable_fst(dir, "mrna", libraries = "X"), x$m[, 1, drop = FALSE])
-  # and the same strings are refused as identifiers of a read
   expect_error(countTable_fst(dir, "mrna", libraries = "X "), "cannot name a library")
+  expect_error(countTable_fst(dir, "mrna", libraries = "X\u00a0"), "cannot name a library")
   expect_error(countTable_fst(dir, "mrna", libraries = "NA"), "cannot name a library")
-  # an honest new library still appends
-  countTable_fst_append(dir, "mrna", one("W"))
-  expect_equal(countTable_fst_index(dir, "mrna", "manifest")$n_libraries, 4L)
+  expect_error(countTable_fst(dir, "mrna", libraries = "x"), "not found")
 })
 
 test_that("orphan build directories are pruned and a region entry stays in its own store", {
@@ -734,4 +727,110 @@ test_that("orphan build directories are pruned and a region entry stays in its o
   expect_true(file.symlink(file.path(".ctfst_gen", "mrna", basename(renamed)),
                            file.path(dir2, "mrna")))
   expect_error(countTable_fst(dir2, "mrna"), "not the generation its manifest names")
+})
+
+
+# --- round 4: a cached index can never outlive its bytes, an incomplete digest set is an error,
+# and a region entry that leaves its own store is refused everywhere ----------------------------
+
+test_that("a repaired file is read again, and a failed verification leaves no parse behind", {
+  x <- ct_toy()
+  dir <- tempfile("ctfst")
+  countTable_fst_write(x$se, dir, "mrna", gene_ids = x$genes, compress = 0)
+  f <- file.path(dir, "mrna", "libraries.fst")
+  backup <- tempfile(fileext = ".fst")
+  expect_true(file.copy(f, backup))
+  libs <- fst::read_fst(f, as.data.table = TRUE)
+  swapped <- data.table::copy(libs); swapped[, fst_name := rev(libs$fst_name)]
+  fst::write_fst(swapped, f, compress = 0)
+  expect_identical(file.size(f), file.size(backup))
+  # The verification rejects it, and must not leave the parse of the swapped file in the index
+  # cache: that parse used to answer every later read in the session, so after the file was
+  # restored library SRR101 still returned library SRR105's counts and a verification said 0 bad.
+  expect_error(countTable_fst_verify(dir, "mrna"), "do not match its manifest")
+  expect_true(file.copy(backup, f, overwrite = TRUE))
+  expect_true(all(countTable_fst_verify(dir, "mrna")$content_ok))
+  expect_identical(countTable_fst_index(dir, "mrna", "libraries")$fst_name, x$se$Run)
+  expect_identical(countTable_fst(dir, "mrna", integrity = "full"), x$m)
+  expect_identical(countTable_fst(dir, "mrna", libraries = "SRR101", integrity = "full"),
+                   x$m[, 1, drop = FALSE])
+  expect_identical(countTable_fst(dir, "mrna", libraries = "SRR101", layout = "gene"),
+                   x$m[, 1, drop = FALSE])
+  # the same through a read instead of a verification: "size" cannot see the swap (it is the
+  # level that hashes nothing), and the read after the repair must not answer from that parse
+  fst::write_fst(swapped, f, compress = 0)
+  expect_equal(unname(countTable_fst(dir, "mrna", libraries = 1L, integrity = "size")[, 1]),
+               unname(x$m[, 5]))
+  expect_true(file.copy(backup, f, overwrite = TRUE))
+  expect_identical(countTable_fst(dir, "mrna", libraries = 1L, integrity = "size"),
+                   x$m[, 1, drop = FALSE])
+  # and a cached index is never served for index files that changed: at "full" it is an error
+  fst::write_fst(swapped, f, compress = 0)
+  expect_error(countTable_fst(dir, "mrna", libraries = 1L, integrity = "full"), "holds other data")
+  expect_error(countTable_fst(dir, "mrna", libraries = 1L, integrity = "partial"), "holds other data")
+})
+
+test_that("a manifest with digests for only some files is a hard error everywhere", {
+  x <- ct_toy()
+  dir <- tempfile("ctfst")
+  countTable_fst_write(x$se, dir, "mrna", gene_ids = x$genes, chunk_size = 3L, compress = 0)
+  gen <- file.path(dir, Sys.readlink(file.path(dir, "mrna")))
+  rel <- file.path("by_gene", "part00001.fst")
+  p <- file.path(gen, rel)
+  z <- fst::read_fst(p, as.data.table = TRUE)
+  fst::write_fst(z[rev(seq_len(nrow(z)))], p, compress = 0)   # same size, other content
+  mf <- readRDS(file.path(gen, "manifest.rds"))
+  mf$files$md5[mf$files$file == rel] <- NA_character_
+  saveRDS(mf, file.path(gen, "manifest.rds"))
+  # "full" used to credit the unhashed file, report 100% of the bytes hashed and 0 bad, and an
+  # append over it then certified the reversed counts
+  calls <- list(function() countTable_fst(dir, "mrna"),
+                function() countTable_fst(dir, "mrna", layout = "gene"),
+                function() countTable_fst(dir, "mrna", integrity = "size"),
+                function() countTable_fst(dir, "mrna", integrity = "full"),
+                function() countTable_fst_index(dir, "mrna", "libraries"),
+                function() countTable_fst_verify(dir, "mrna"),
+                function() countTable_fst_verify(dir, "mrna", error = FALSE),
+                function() countTable_fst_verify(dir, "mrna", integrity = "size", error = FALSE))
+  for (f in calls) expect_error(f(), "records no md5 for 1 of its")
+  # a missing fingerprint is refused the same way
+  dir2 <- tempfile("ctfst")
+  countTable_fst_write(x$se, dir2, "mrna", gene_ids = x$genes, compress = 0)
+  gen2 <- file.path(dir2, Sys.readlink(file.path(dir2, "mrna")))
+  mf2 <- readRDS(file.path(gen2, "manifest.rds"))
+  mf2$files$fp[1] <- NA_character_
+  saveRDS(mf2, file.path(gen2, "manifest.rds"))
+  expect_error(countTable_fst(dir2, "mrna"), "records no fp for 1 of its")
+  expect_error(countTable_fst_verify(dir2, "mrna"), "records no fp for 1 of its")
+})
+
+test_that("a region entry that leaves its own generation store is an error in every path", {
+  x <- ct_toy()
+  dir <- tempfile("ctfst"); dir.create(dir)
+  src <- tempfile("ctfst")
+  countTable_fst_write(x$m * 100L, src, "mrna", gene_ids = x$genes)
+  # a generation copied out of its store, with the region entry of another table pointing at it:
+  # it was read as that table and returned these counts (101 instead of 1)
+  outside <- tempfile("ctfst_outside"); dir.create(outside)
+  expect_equal(system2("cp", c("-RL", shQuote(file.path(src, "mrna")),
+                               shQuote(file.path(outside, "copy")))), 0L)
+  expect_true(file.symlink(file.path(outside, "copy"), file.path(dir, "mrna")))
+  for (f in list(function() countTable_fst(dir, "mrna"),
+                 function() countTable_fst(dir, "mrna", integrity = "size"),
+                 function() countTable_fst(dir, "mrna", integrity = "full"),
+                 function() countTable_fst(dir, "mrna", layout = "gene"),
+                 function() countTable_fst_index(dir, "mrna", "libraries"),
+                 function() countTable_fst_verify(dir, "mrna")))
+    expect_error(f(), "not in its own generation store")
+  # a relative link to the same place is no different
+  unlink(file.path(dir, "mrna"))
+  expect_true(file.symlink(file.path("..", basename(outside), "copy"), file.path(dir, "mrna")))
+  expect_error(countTable_fst(dir, "mrna"), "not in its own generation store")
+  # a plain region directory is the table itself (a table written before generations existed, or
+  # a tree copied with a tool that follows symlinks) and is still read and verified
+  plain <- ct_plain_copy(file.path(src, "mrna"))
+  expect_identical(countTable_fst(plain, "mrna"), x$m * 100L)
+  expect_identical(countTable_fst(plain, "mrna", integrity = "full"), x$m * 100L)
+  expect_true(all(countTable_fst_verify(plain, "mrna")$content_ok))
+  expect_identical(Sys.readlink(file.path(plain, "mrna")), "")
 })

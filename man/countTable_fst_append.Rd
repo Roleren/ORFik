@@ -2,7 +2,7 @@
 % Please edit documentation in R/countTable_fst.R
 \name{countTable_fst_append}
 \alias{countTable_fst_append}
-\title{Add libraries to an fst count table}
+\title{Add libraries to an fst count table (disabled)}
 \usage{
 countTable_fst_append(
   path,
@@ -15,63 +15,35 @@ countTable_fst_append(
 )
 }
 \arguments{
-\item{path}{fst count table directory (as for \code{\link{countTable_fst}})}
+\item{path}{fst count table directory}
 
-\item{region}{character(1), region name ("mrna", "cds", "leaders", "trailers" or custom)}
+\item{region}{character(1), default "mrna"}
 
-\item{x}{SummarizedExperiment / matrix / path of the new libraries (rows = the table's
-transcripts, any order)}
+\item{x}{the new libraries (not used)}
 
-\item{compress}{integer 0-100, fst compression (default 50)}
-
-\item{validate}{logical, default TRUE: read the appended libraries back from both layouts and
-compare them with the values given, before the new generation is published}
-
-\item{keep_generations}{integer, default 2: how many generations of the region to keep (the
-current one and, by default, the one before it, which readers that started before the swap are
-still reading). 1 removes the old generation as soon as the new one is published.}
-
-\item{verify}{how the files of the existing table are verified before anything is appended to
-them: "full" (default, md5 of every whole file), "partial", "size" or "none". This has to
-happen before, not after: an append rewrites every file of both layouts and records their new
-md5 in the new manifest, so an append onto a table whose files no longer match its manifest
-would replace the evidence of the corruption with a manifest that certifies it. The cost is one
-md5 pass over the region (~0.1 s for a 55 MB yeast region, ~2-4 s for a 2 GB human region: the
-message says the measured time). "none" is refused silently only in the sense that it warns;
-a table written before file digests were recorded cannot be verified at all and is refused.}
+\item{compress, validate, keep_generations, verify}{not used}
 }
 \value{
-invisibly the updated manifest
+never returns a value: it stops with an error
 }
 \description{
-Appends columns to the library layout and rows to every file of the gene layout, so a new
-study does not rewrite the table from the counts. Needs the fst fork
-(\code{fst::append_rows_fst}, \code{fst::append_columns_fst}); appended files are read by
-that fork only, and the manifest records that.
+\strong{Disabled.} An fst count table is a cache of a count table
+(\code{countTable_<region>.qs}), and the way to add libraries to it is to rebuild the region
+from the count table with \code{\link{countTable_fst_write}} (or
+\code{collection_count_fst()} of massiveNGSpipe). Appending libraries in place was removed
+after four reviews, because an append is the one operation that rewrites the files of a table
+AND writes the manifest that certifies them: every round found another way for it to publish a
+manifest certifying content that was never verified - an append onto a table that had just
+failed verification, an append with a weaker \code{verify} level, an append whose verified copy
+was replaced between the check and the write, an append over a manifest with one digest
+missing, and an append that wrote an index it had parsed from corrupt bytes. Verifying the
+copy before writing into it does not close that class: the copy stays writable while the
+append works in it. A table is therefore only ever written whole, by one writer, and published
+with one rename.
 }
 \details{
-The append is atomic: the region directory is copied to a new generation, the new libraries are
-appended there, read back and compared with the input, and the generation is then published
-with a single rename (see \code{\link{countTable_fst_write}}). An interrupted or failed append
-leaves the old generation in place, unchanged and readable (fst writes the header after the
-data, so appending in place can leave a torn file). One writer works on a region at a time
-(an exclusive \code{flock(2)} on \code{<dir>/.<region>.wlock}, released by the kernel when a
-writer dies).
-
-Libraries that the table already has are refused: appending the same library twice would
-duplicate a column. The identifier is the Run when either side has a Run column, else the
-column label, and it must be a complete unique key over the table and the new libraries
-together - an append where only some libraries have a Run is refused naming the rows, because
-no key would then cover every library.
-}
-\examples{
-if (all(c("append_rows_fst", "append_columns_fst") \%in\% getNamespaceExports("fst"))) {
-  m <- matrix(1:6, nrow = 3, dimnames = list(paste0("tx", 1:3), c("a", "b")))
-  dir <- file.path(tempdir(), "ct_fst_append")
-  countTable_fst_write(m, dir, "mrna")
-  countTable_fst_append(dir, "mrna", matrix(7:9, 3, dimnames = list(paste0("tx", 1:3), "c")))
-  countTable_fst(dir, "mrna")
-}
+Rebuilding is not expensive: a 2 GB human collection region takes about a minute, a yeast
+region seconds, and readers keep the previous generation until the new one is whole.
 }
 \seealso{
 Other countTable: 
