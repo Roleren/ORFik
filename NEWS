@@ -1,3 +1,19 @@
+ORFik 1.29.54
+=============
+
+    o loadTxdb() / makeTxdbFromGenome(): the annotation repair keeps the
+      reading frame. A -1 programmed frameshift (two overlapping CDS segments)
+      was merged into one range that leaves the frame at the slippage site. It
+      is now one transcript with two CDS segments, each trimmed to whole codons
+      of its own frame (phase column), and a 1-2 nt mini-intron between them,
+      as +1 frameshifts already had; 1-2 codons at the site are left out.
+      Trans-spliced transcripts are split into parts that are collinear with
+      the genome, numbered in transcript order (exons 4-5 of nad5 are no longer
+      joined in front of exons 1-2), and the CDS of each part is trimmed to
+      whole codons. Frameshift genes without exon rows in a GTF keep the gene
+      id as transcript name, like other CDS-only genes. Transcripts that did
+      not need a repair are unchanged.
+
 ORFik 1.29.53
 =============
 

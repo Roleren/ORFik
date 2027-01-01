@@ -48,10 +48,12 @@ Useful to allow fast TxDb loader like .db
 \details{
 For GTF/GFF input, the annotation is imported as txdbmaker::makeTxDbFromGFF does and
  repaired before the TxDb is made: CDS rows hanging on a gene whose single transcript carries the
- exons are moved to that transcript; overlapping or abutting CDS/exon segments of one transcript
- (-1 programmed frameshift) are merged; an exon holding a 1-2 nt gap between two CDS segments
- (+1 frameshift) is split at the gap; exact duplicate exon rows are dropped; transcripts with parts
- on two strands or sequences (trans-splicing) become one transcript per part (name suffix _ts1, _ts2).
+ exons are moved to that transcript; the two CDS segments of a programmed frameshift become one
+ transcript with a 1-2 nt mini-intron at the slippage site (+1: the skipped bases; -1: both segments are
+ trimmed to whole codons of their own frame, so 1-2 codons are left out); overlapping or abutting CDS
+ segments in the same frame are merged; exact duplicate exon rows are dropped; transcripts with parts
+ on two strands or sequences (trans-splicing) become one transcript per collinear part (name suffix
+ _ts1, _ts2 in transcript order, same gene id), with the CDS trimmed to whole codons by the phase column.
 }
 \examples{
 library(GenomicFeatures)
